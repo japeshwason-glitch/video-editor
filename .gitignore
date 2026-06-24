@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual Environments
+env/
+venv/
+.venv/
+
+# Environment Variables
+.env
+.env.*
+*.env
+
+# IDEs
+.vscode/
+.idea/
+
+# OS Files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Build / Cache
+.pytest_cache/
+.mypy_cache/
+.cache/
+
+# Application Generated Files
+outputs/
+uploads/
+subtitles/
+
+# Claude
+.claude/
+
+# Git
+*.swp
+*.swo
+
+# Node (if ever added)
+node_modules/
+dist/
+build/

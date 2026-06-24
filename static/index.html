@@ -1,0 +1,1094 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Video Editor</title>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --accent:#00a8ff;
+  --accent-dim:rgba(0,168,255,0.15);
+  --green:#22c55e;
+  --bg:#0d0d0d;
+  --surface:rgba(14,14,20,0.96);
+  --border:rgba(255,255,255,0.08);
+  --text:#e8e8e8;
+  --dim:#777;
+  --panel-w:370px;
+  --r:12px;
+  --ease:0.22s cubic-bezier(0.4,0,0.2,1);
+}
+html,body{width:100%;height:100%;overflow:hidden;background:var(--bg);color:var(--text);
+  font-family:-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',sans-serif;
+  font-size:14px;line-height:1.5;user-select:none;}
+
+/* ── VIDEO LAYER ─────────────────────────────────── */
+#vbg{position:fixed;inset:0;z-index:0;background:#000;display:flex;align-items:center;justify-content:center;}
+#vmain,#vcmp{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;}
+#vcmp{clip-path:inset(0 0 0 50%);display:none;}
+.cmp-mode #vcmp{display:block;}
+#cdiv{display:none;position:absolute;top:0;bottom:0;left:50%;width:3px;
+  background:var(--accent);cursor:ew-resize;z-index:5;transform:translateX(-50%);}
+.cmp-mode #cdiv{display:block;}
+#cdiv::after{content:'';position:absolute;top:50%;left:50%;
+  transform:translate(-50%,-50%);width:22px;height:22px;border-radius:50%;
+  background:var(--accent);border:2px solid #fff;}
+#clabels{position:absolute;top:60px;left:0;right:0;display:none;pointer-events:none;z-index:6;}
+.cmp-mode #clabels{display:flex;}
+.clabel{flex:1;text-align:center;font-size:11px;font-weight:600;letter-spacing:.08em;
+  text-transform:uppercase;color:rgba(255,255,255,.6);text-shadow:0 1px 4px rgba(0,0,0,.8);}
+
+/* ── AUDIO OVERLAY ───────────────────────────────── */
+#avis{position:absolute;inset:0;display:none;flex-direction:column;
+  align-items:center;justify-content:center;gap:14px;z-index:2;
+  background:radial-gradient(ellipse at center,rgba(0,30,50,.9) 0%,#000 100%);}
+#avis.on{display:flex;}
+#awaves{display:flex;align-items:flex-end;gap:4px;height:48px;}
+.abar{width:5px;border-radius:3px;background:var(--accent);animation:abounce 1.2s ease-in-out infinite;}
+.abar:nth-child(1){height:20px;animation-delay:0s;}
+.abar:nth-child(2){height:36px;animation-delay:.1s;}
+.abar:nth-child(3){height:48px;animation-delay:.2s;}
+.abar:nth-child(4){height:28px;animation-delay:.15s;}
+.abar:nth-child(5){height:40px;animation-delay:.05s;}
+.abar:nth-child(6){height:24px;animation-delay:.25s;}
+.abar:nth-child(7){height:44px;animation-delay:.1s;}
+@keyframes abounce{0%,100%{transform:scaleY(.4);opacity:.5}50%{transform:scaleY(1);opacity:1}}
+#avis.paused .abar{animation-play-state:paused;}
+#afname{font-size:15px;font-weight:500;color:rgba(255,255,255,.85);max-width:80%;
+  text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+#ameta{font-size:12px;color:var(--dim);}
+
+#empty{position:absolute;inset:0;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:14px;pointer-events:none;z-index:1;}
+#empty svg{opacity:.25;}
+#empty p{font-size:17px;color:var(--dim);font-weight:300;}
+
+/* ── IDLE FADE ───────────────────────────────────── */
+.fl{transition:opacity .5s ease;}
+body.idle .fl{opacity:0;pointer-events:none;}
+body.idle .fl:hover{opacity:1;pointer-events:auto;}
+
+/* ── TOP BAR ─────────────────────────────────────── */
+#topbar{position:fixed;top:0;left:0;right:0;height:50px;z-index:100;padding:0 18px;
+  display:flex;align-items:center;gap:14px;
+  background:linear-gradient(to bottom,rgba(0,0,0,.65) 0%,transparent 100%);}
+#logo{font-weight:700;font-size:15px;letter-spacing:-.3px;color:#fff;
+  display:flex;align-items:center;gap:7px;}
+#logo em{color:var(--accent);font-style:normal;}
+#sid{padding:3px 10px;background:rgba(255,255,255,.07);border-radius:20px;
+  font-size:11px;color:var(--dim);font-family:monospace;cursor:default;}
+#tbr{margin-left:auto;display:flex;align-items:center;gap:10px;}
+.ibtn{width:34px;height:34px;border-radius:8px;border:none;
+  background:rgba(255,255,255,.07);color:var(--text);cursor:pointer;
+  display:flex;align-items:center;justify-content:center;
+  transition:background var(--ease),color var(--ease);}
+.ibtn:hover{background:rgba(255,255,255,.14);color:#fff;}
+
+/* ── VIDEO CONTROLS ──────────────────────────────── */
+#vctrl{position:fixed;bottom:0;left:0;right:0;z-index:100;
+  padding:0 22px 18px;
+  background:linear-gradient(to top,rgba(0,0,0,.65) 0%,transparent 100%);}
+#pbar{width:100%;height:4px;background:rgba(255,255,255,.18);border-radius:2px;
+  cursor:pointer;margin-bottom:10px;transition:height .15s;}
+#pbar:hover{height:6px;margin-bottom:8px;}
+#pfill{height:100%;background:var(--accent);border-radius:2px;width:0%;
+  pointer-events:none;transition:width .1s linear;}
+#crow{display:flex;align-items:center;gap:10px;}
+.cbtn{width:34px;height:34px;border-radius:8px;border:none;
+  background:rgba(255,255,255,.1);backdrop-filter:blur(8px);
+  color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;
+  transition:background var(--ease);flex-shrink:0;}
+.cbtn:hover{background:rgba(255,255,255,.2);}
+#tdsp{font-size:11px;color:rgba(255,255,255,.65);font-family:monospace;
+  white-space:nowrap;font-variant-numeric:tabular-nums;}
+#cmpbtn{margin-left:auto;padding:0 12px;height:30px;border-radius:15px;
+  border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.07);
+  backdrop-filter:blur(8px);color:rgba(255,255,255,.75);cursor:pointer;
+  font-size:11px;display:flex;align-items:center;gap:5px;
+  transition:all var(--ease);white-space:nowrap;}
+#cmpbtn:hover{background:rgba(255,255,255,.14);color:#fff;}
+#cmpbtn.on{background:var(--accent-dim);border-color:var(--accent);color:var(--accent);}
+#dlvbtn{display:none;}
+
+/* ── UPLOAD FAB ──────────────────────────────────── */
+#fab{position:fixed;bottom:22px;left:22px;z-index:300;width:50px;height:50px;
+  border-radius:50%;border:1px solid var(--border);background:rgba(14,14,20,.9);
+  backdrop-filter:blur(12px);color:#fff;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;
+  transition:all var(--ease);box-shadow:0 4px 20px rgba(0,0,0,.5);}
+#fab:hover{background:var(--accent);border-color:var(--accent);
+  transform:scale(1.07);box-shadow:0 4px 24px rgba(0,168,255,.4);}
+
+/* ── ONBOARD TIP ─────────────────────────────────── */
+#tip{position:fixed;bottom:82px;left:22px;z-index:350;
+  background:var(--surface);border:1px solid var(--border);border-radius:10px;
+  padding:12px 32px 12px 14px;max-width:210px;
+  box-shadow:0 4px 20px rgba(0,0,0,.6);font-size:13px;line-height:1.45;
+  display:none;animation:popin .3s cubic-bezier(.34,1.56,.64,1);}
+#tip.on{display:block;}
+#tip::after{content:'';position:absolute;bottom:-7px;left:18px;
+  width:13px;height:7px;background:var(--surface);
+  clip-path:polygon(0 0,100% 0,50% 100%);}
+#tip p{color:var(--text);}#tip span{color:var(--accent);}
+#tipx{position:absolute;top:7px;right:9px;background:none;border:none;
+  color:var(--dim);cursor:pointer;font-size:15px;line-height:1;}
+@keyframes popin{from{opacity:0;transform:translateY(8px) scale(.95)}to{opacity:1;transform:none}}
+
+/* ── CHAT PANEL ──────────────────────────────────── */
+#chat{position:fixed;bottom:22px;right:22px;z-index:200;
+  width:var(--panel-w);max-height:calc(100vh - 70px);
+  background:var(--surface);backdrop-filter:blur(20px);
+  border-radius:var(--r);border:1px solid var(--border);
+  box-shadow:0 8px 40px rgba(0,0,0,.7);
+  display:flex;flex-direction:column;overflow:hidden;
+  transition:max-height var(--ease);}
+#chat.min{max-height:50px;}
+#chdr{height:50px;padding:0 14px;display:flex;align-items:center;gap:9px;
+  border-bottom:1px solid var(--border);cursor:grab;flex-shrink:0;}
+#chdr:active{cursor:grabbing;}
+#chtitle{font-weight:600;font-size:13px;flex:1;}
+.hbtn{width:26px;height:26px;border-radius:6px;border:none;
+  background:transparent;color:var(--dim);cursor:pointer;
+  display:flex;align-items:center;justify-content:center;
+  transition:background var(--ease),color var(--ease);}
+.hbtn:hover{background:rgba(255,255,255,.07);color:var(--text);}
+
+/* Thumbnail strip */
+#tstrip{padding:8px 10px;display:none;gap:7px;overflow-x:auto;
+  flex-shrink:0;border-bottom:1px solid var(--border);scrollbar-width:none;}
+#tstrip::-webkit-scrollbar{display:none;}
+#tstrip.on{display:flex;}
+.ti{flex-shrink:0;width:60px;cursor:pointer;border-radius:6px;overflow:hidden;
+  border:2px solid transparent;transition:border-color var(--ease),transform var(--ease);
+  position:relative;}
+.ti:hover{transform:scale(1.06);}
+.ti.sel{border-color:var(--accent);}
+.ti canvas,.ti img{width:60px;height:38px;object-fit:cover;display:block;background:#111;}
+.ti .aicon{width:60px;height:38px;background:rgba(0,100,160,.25);
+  display:flex;align-items:center;justify-content:center;}
+.ti .aicon svg{opacity:.7;}
+.tilbl{position:absolute;bottom:0;left:0;right:0;padding:2px 3px;
+  background:rgba(0,0,0,.72);font-size:9px;color:rgba(255,255,255,.8);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+/* SRT badge */
+.srt-dot{position:absolute;top:3px;right:3px;width:7px;height:7px;
+  border-radius:50%;background:var(--green);
+  box-shadow:0 0 5px rgba(34,197,94,.7);z-index:2;}
+/* Transcribing spinner */
+.srt-spin{position:absolute;top:3px;right:3px;width:7px;height:7px;
+  border-radius:50%;border:1.5px solid rgba(255,255,255,.3);
+  border-top-color:var(--accent);animation:spin .8s linear infinite;z-index:2;}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* Messages */
+#msgs{flex:1;overflow-y:auto;padding:10px;display:flex;flex-direction:column;
+  gap:8px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.1) transparent;min-height:0;}
+#sugg{padding:10px;}
+#sugg p{font-size:12px;color:var(--dim);margin-bottom:8px;}
+#sgrid{display:grid;grid-template-columns:1fr 1fr;gap:5px;}
+.sc{padding:7px 9px;background:rgba(255,255,255,.05);
+  border:1px solid var(--border);border-radius:7px;font-size:12px;
+  color:var(--dim);cursor:pointer;transition:all var(--ease);text-align:left;}
+.sc:hover{background:var(--accent-dim);border-color:var(--accent);color:var(--text);}
+.msg{display:flex;flex-direction:column;gap:3px;max-width:96%;}
+.mu{align-self:flex-end;}.mai{align-self:flex-start;}
+.mb{padding:9px 11px;border-radius:9px;font-size:13px;line-height:1.5;}
+.mu .mb{background:var(--accent);color:#fff;border-bottom-right-radius:2px;}
+.mai .mb{background:rgba(255,255,255,.07);color:var(--text);border-bottom-left-radius:2px;}
+.err .mb{background:rgba(255,60,60,.12);border:1px solid rgba(255,60,60,.25);}
+/* Video output thumbnail in chat */
+.mthumb{width:100%;border-radius:6px;overflow:hidden;background:#111;
+  cursor:pointer;position:relative;margin-top:3px;}
+.mthumb video{width:100%;height:76px;object-fit:cover;display:block;}
+.mplay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  background:rgba(0,0,0,.28);}
+/* Audio output thumbnail in chat */
+.mthumb-audio{width:100%;height:52px;border-radius:6px;margin-top:3px;
+  background:rgba(0,100,160,.2);border:1px solid rgba(0,168,255,.2);
+  display:flex;align-items:center;gap:10px;padding:0 12px;cursor:pointer;}
+.mthumb-audio svg{flex-shrink:0;color:var(--accent);}
+.mthumb-audio span{font-size:12px;color:rgba(255,255,255,.7);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.ctog{background:none;border:none;color:var(--dim);font-size:11px;
+  cursor:pointer;padding:2px 0;display:flex;align-items:center;gap:4px;margin-top:2px;}
+.ctog:hover{color:var(--accent);}
+.ccod{background:rgba(0,0,0,.5);border-radius:5px;padding:7px;font-family:monospace;
+  font-size:10px;color:rgba(255,255,255,.45);overflow-x:auto;margin-top:3px;
+  display:none;word-break:break-all;white-space:pre-wrap;}
+.ccod.on{display:block;}
+.macts{display:flex;gap:6px;margin-top:4px;}
+.mdl{padding:4px 11px;border-radius:5px;border:1px solid var(--border);
+  background:rgba(255,255,255,.05);color:var(--dim);font-size:11px;
+  cursor:pointer;transition:all var(--ease);}
+.mdl:hover{background:rgba(255,255,255,.1);color:var(--text);}
+.ld .mb{display:flex;align-items:center;gap:8px;}
+.dots{display:flex;gap:3px;}
+.dot{width:5px;height:5px;border-radius:50%;background:var(--accent);
+  animation:pd 1.2s infinite;}
+.dot:nth-child(2){animation-delay:.2s;}.dot:nth-child(3){animation-delay:.4s;}
+@keyframes pd{0%,80%,100%{transform:scale(.55);opacity:.4}40%{transform:scale(1);opacity:1}}
+
+/* Input */
+#cinp{padding:10px;border-top:1px solid var(--border);display:flex;
+  gap:7px;align-items:flex-end;flex-shrink:0;}
+#ti2{flex:1;padding:9px 11px;border-radius:8px;border:1px solid var(--border);
+  background:rgba(255,255,255,.05);color:var(--text);font-size:13px;
+  resize:none;outline:none;font-family:inherit;line-height:1.4;
+  max-height:110px;min-height:38px;transition:border-color var(--ease);}
+#ti2:focus{border-color:var(--accent);}
+#ti2::placeholder{color:var(--dim);}
+#sbtn{width:38px;height:38px;border-radius:8px;border:none;
+  background:var(--accent);color:#fff;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;
+  transition:all var(--ease);flex-shrink:0;}
+#sbtn:hover{background:#009ae0;transform:scale(1.04);}
+#sbtn:disabled{background:rgba(255,255,255,.1);cursor:not-allowed;transform:none;}
+#atbtn{width:34px;height:38px;border-radius:8px;border:none;
+  background:transparent;color:var(--dim);cursor:pointer;
+  display:flex;align-items:center;justify-content:center;
+  transition:color var(--ease);flex-shrink:0;}
+#atbtn:hover{color:var(--accent);}
+
+/* ── UPLOAD MODAL ────────────────────────────────── */
+#umod{display:none;position:fixed;inset:0;z-index:400;
+  align-items:center;justify-content:center;
+  background:rgba(0,0,0,.72);backdrop-filter:blur(4px);}
+#umod.on{display:flex;}
+#umin{background:rgba(14,14,20,.98);border:1px solid var(--border);
+  border-radius:16px;padding:28px;width:460px;max-width:90vw;
+  box-shadow:0 20px 60px rgba(0,0,0,.85);}
+#umin h2{font-size:17px;margin-bottom:18px;}
+#dz{border:2px dashed rgba(255,255,255,.14);border-radius:11px;
+  padding:36px 20px;text-align:center;cursor:pointer;transition:all var(--ease);}
+#dz:hover,#dz.over{border-color:var(--accent);background:var(--accent-dim);}
+#dz p{color:var(--dim);font-size:13px;margin-top:8px;}
+#dz small{color:rgba(255,255,255,.28);font-size:11px;margin-top:4px;display:block;}
+#finp{display:none;}
+#sfiles{margin-top:14px;display:flex;flex-wrap:wrap;gap:6px;}
+.sfc{padding:3px 10px;background:rgba(255,255,255,.07);border-radius:18px;
+  font-size:11px;color:var(--dim);display:flex;align-items:center;gap:5px;}
+.sfc button{background:none;border:none;color:var(--dim);cursor:pointer;font-size:13px;line-height:1;}
+.sfc button:hover{color:#fff;}
+#mact{margin-top:18px;display:flex;gap:8px;justify-content:flex-end;}
+.bsec{padding:9px 18px;border-radius:8px;border:1px solid var(--border);
+  background:transparent;color:var(--dim);cursor:pointer;font-size:13px;
+  transition:all var(--ease);}
+.bsec:hover{background:rgba(255,255,255,.07);color:var(--text);}
+.bpri{padding:9px 18px;border-radius:8px;border:none;background:var(--accent);
+  color:#fff;cursor:pointer;font-size:13px;font-weight:600;transition:all var(--ease);}
+.bpri:hover{background:#009ae0;}
+.bpri:disabled{background:rgba(255,255,255,.1);color:var(--dim);cursor:not-allowed;}
+
+/* ── SCROLLBAR ───────────────────────────────────── */
+::-webkit-scrollbar{width:3px;height:3px;}
+::-webkit-scrollbar-track{background:transparent;}
+::-webkit-scrollbar-thumb{background:rgba(255,255,255,.12);border-radius:2px;}
+.fi{animation:fi .28s ease forwards;}
+@keyframes fi{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+</style>
+</head>
+<body>
+
+<!-- Full-screen media background -->
+<div id="vbg">
+  <div id="empty">
+    <svg width="60" height="60" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1">
+      <rect x="2" y="2" width="20" height="20" rx="2"/>
+      <path d="M7 2v20M17 2v20M2 12h20M2 7h5M17 7h5M2 17h5M17 17h5"/>
+    </svg>
+    <p>Upload a video or audio file to get started</p>
+  </div>
+  <video id="vmain" playsinline preload="metadata"></video>
+  <video id="vcmp" playsinline preload="metadata" muted></video>
+  <div id="cdiv"></div>
+  <div id="clabels">
+    <div class="clabel">Original</div>
+    <div class="clabel">Edited</div>
+  </div>
+  <!-- Audio visualizer overlay (shown when audio file is loaded) -->
+  <div id="avis">
+    <div id="awaves">
+      <div class="abar"></div><div class="abar"></div><div class="abar"></div>
+      <div class="abar"></div><div class="abar"></div><div class="abar"></div>
+      <div class="abar"></div>
+    </div>
+    <div id="afname"></div>
+    <div id="ameta"></div>
+  </div>
+</div>
+
+<!-- Top bar -->
+<div id="topbar" class="fl">
+  <div id="logo">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/>
+    </svg>
+    AI <em>Video</em> Editor
+  </div>
+  <div id="sid">no session</div>
+  <div id="tbr">
+    <button class="ibtn" id="newsbtn" title="New session">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+    <button class="ibtn" id="setbtn" title="Settings">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="12" cy="12" r="3"/>
+        <path d="M12 2v3M12 19v3M4.22 4.22l2.12 2.12M17.66 17.66l2.12 2.12M2 12h3M19 12h3M4.22 19.78l2.12-2.12M17.66 6.34l2.12-2.12"/>
+      </svg>
+    </button>
+  </div>
+</div>
+
+<!-- Video controls (work for audio too via vmain) -->
+<div id="vctrl" class="fl">
+  <div id="pbar"><div id="pfill"></div></div>
+  <div id="crow">
+    <button class="cbtn" id="ppbtn">
+      <svg id="pli" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+      <svg id="pai" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="display:none"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+    </button>
+    <span id="tdsp">0:00 / 0:00</span>
+    <button class="cbtn" id="fsbtn" title="Fullscreen">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
+      </svg>
+    </button>
+    <button class="cbtn" id="dlvbtn" title="Download" style="display:none">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+      </svg>
+    </button>
+    <button id="cmpbtn">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M21 3H3M21 21H3M12 3v18"/>
+      </svg>
+      Compare
+    </button>
+  </div>
+</div>
+
+<!-- Upload FAB -->
+<button id="fab" title="Upload files">
+  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+    <polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+  </svg>
+</button>
+
+<!-- Onboarding tip -->
+<div id="tip">
+  <button id="tipx">×</button>
+  <p>Upload a video or audio file,<br>then <span>describe your edit</span> in the chat</p>
+</div>
+
+<!-- Chat panel -->
+<div id="chat">
+  <div id="chdr">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--accent);flex-shrink:0">
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+    </svg>
+    <span id="chtitle">Edit your media</span>
+    <button class="hbtn" id="minbtn" title="Minimize">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14"/></svg>
+    </button>
+  </div>
+
+  <div id="tstrip"></div>
+
+  <div id="msgs">
+    <div id="sugg">
+      <p>Try saying…</p>
+      <div id="sgrid">
+        <button class="sc">Make it black and white</button>
+        <button class="sc">Speed up 2x</button>
+        <button class="sc">Add a fade in</button>
+        <button class="sc">Cut first 3 seconds</button>
+        <button class="sc">Extract the audio</button>
+        <button class="sc">Burn in subtitles</button>
+        <button class="sc">Remove background noise</button>
+        <button class="sc">Add background music</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="cinp">
+    <button id="atbtn" title="Attach file">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+      </svg>
+    </button>
+    <textarea id="ti2" placeholder="Describe your edit…" rows="1"></textarea>
+    <button id="sbtn" disabled>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+        <line x1="22" y1="2" x2="11" y2="13"/>
+        <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+      </svg>
+    </button>
+  </div>
+</div>
+
+<!-- Upload modal -->
+<div id="umod">
+  <div id="umin">
+    <h2>Upload media</h2>
+    <div id="dz">
+      <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,.28)" stroke-width="1.5">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+      </svg>
+      <p>Drop files here or click to browse</p>
+      <small>Video: MP4 · MOV · AVI · MKV · WebM &nbsp;|&nbsp; Audio: MP3 · WAV · AAC · M4A · FLAC &nbsp;|&nbsp; Image: JPG · PNG · WebP</small>
+      <input type="file" id="finp" multiple
+        accept="video/*,audio/*,image/*,.mp4,.mov,.avi,.mkv,.webm,.flv,.m4v,.mp3,.wav,.aac,.flac,.ogg,.m4a,.jpg,.jpeg,.png,.gif,.webp">
+    </div>
+    <div id="sfiles"></div>
+    <div id="mact">
+      <button class="bsec" id="mcanc">Cancel</button>
+      <button class="bpri" id="mupl" disabled>Upload</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ════════════════════════════════════════════
+// CONSTANTS
+// ════════════════════════════════════════════
+const API = '';
+const AUDIO_EXTS = new Set(['.mp3','.wav','.aac','.flac','.ogg','.m4a']);
+const VIDEO_EXTS = new Set(['.mp4','.mov','.avi','.mkv','.webm','.flv','.m4v','.ts']);
+
+function extOf(path) {
+  const m = (path||'').match(/\.[^.]+$/);
+  return m ? m[0].toLowerCase() : '';
+}
+function isAudioExt(path) { return AUDIO_EXTS.has(extOf(path)); }
+function isVideoExt(path) { return VIDEO_EXTS.has(extOf(path)); }
+
+// ════════════════════════════════════════════
+// STATE
+// ════════════════════════════════════════════
+const S = {
+  sid: null,
+  files: [],        // {file_id, filename, type, label, purl, metadata, srt_path, transcribing}
+  loading: false,
+  minimized: false,
+  compare: false,
+  origUrl: null,
+  origIsAudio: false,
+  latestUrl: null,
+  latestId: null,
+  latestIsAudio: false,
+  curUrl: null,
+  curIsAudio: false,
+};
+let staged = [];
+let idleT = null;
+let drag = {on:false,sx:0,sy:0,ox:0,oy:0};
+let cmpDrag = false;
+let pollTimer = null;
+
+// ════════════════════════════════════════════
+// DOM
+// ════════════════════════════════════════════
+const q = id => document.getElementById(id);
+const vbg = q('vbg'), vmain = q('vmain'), vcmp = q('vcmp');
+const empty = q('empty'), cdiv = q('cdiv');
+const avis = q('avis'), afname = q('afname'), ameta = q('ameta');
+const pfill = q('pfill'), tdsp = q('tdsp');
+const ppbtn = q('ppbtn'), pli = q('pli'), pai = q('pai');
+const fsbtn = q('fsbtn'), dlvbtn = q('dlvbtn'), cmpbtn = q('cmpbtn');
+const chat = q('chat'), chdr = q('chdr'), msgs = q('msgs');
+const tstrip = q('tstrip'), sugg = q('sugg');
+const ti2 = q('ti2'), sbtn = q('sbtn');
+const fab = q('fab'), umod = q('umod');
+const dz = q('dz'), finp = q('finp');
+const sfiles = q('sfiles'), mupl = q('mupl');
+const tip = q('tip'), sidEl = q('sid');
+
+// ════════════════════════════════════════════
+// INIT
+// ════════════════════════════════════════════
+function init() {
+  if (!localStorage.getItem('ve_seen')) tip.classList.add('on');
+  setupIdle();
+  setupDrag();
+  setupVideo();
+  setupCmpDrag();
+  setupResize();
+}
+
+// ════════════════════════════════════════════
+// SESSION
+// ════════════════════════════════════════════
+async function ensureSid() {
+  if (S.sid) return S.sid;
+  const r = await fetch(`${API}/session`, {method:'POST'});
+  const d = await r.json();
+  S.sid = d.session_id;
+  sidEl.textContent = S.sid.slice(0,8) + '…';
+  return S.sid;
+}
+
+q('newsbtn').addEventListener('click', () => {
+  if (!confirm('Start a new session?')) return;
+  resetAll();
+});
+
+function resetAll() {
+  clearTimeout(pollTimer);
+  Object.assign(S, {sid:null,files:[],loading:false,minimized:false,
+    compare:false,origUrl:null,origIsAudio:false,latestUrl:null,latestId:null,
+    latestIsAudio:false,curUrl:null,curIsAudio:false});
+  vmain.src = ''; vcmp.src = '';
+  avis.classList.remove('on');
+  empty.style.display = '';
+  tstrip.innerHTML = ''; tstrip.classList.remove('on');
+  msgs.innerHTML = ''; msgs.appendChild(sugg); sugg.style.display = '';
+  sidEl.textContent = 'no session';
+  dlvbtn.style.display = 'none';
+  sbtn.disabled = true;
+  vbg.classList.remove('cmp-mode');
+  cmpbtn.classList.remove('on');
+}
+
+// ════════════════════════════════════════════
+// UPLOAD
+// ════════════════════════════════════════════
+fab.addEventListener('click', openModal);
+q('atbtn').addEventListener('click', openModal);
+
+function openModal() { staged = []; renderStaged(); umod.classList.add('on'); }
+q('mcanc').addEventListener('click', () => { umod.classList.remove('on'); staged = []; });
+umod.addEventListener('click', e => { if (e.target===umod) { umod.classList.remove('on'); staged=[]; }});
+dz.addEventListener('click', () => finp.click());
+finp.addEventListener('change', () => { addStaged(Array.from(finp.files)); finp.value=''; });
+dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('over'); });
+dz.addEventListener('dragleave', () => dz.classList.remove('over'));
+dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('over'); addStaged(Array.from(e.dataTransfer.files)); });
+
+function addStaged(fs) { staged.push(...fs); renderStaged(); }
+function renderStaged() {
+  sfiles.innerHTML = '';
+  staged.forEach((f,i) => {
+    const c = document.createElement('div'); c.className = 'sfc';
+    c.innerHTML = `<span>${f.name}</span><button onclick="rmStaged(${i})">×</button>`;
+    sfiles.appendChild(c);
+  });
+  mupl.disabled = staged.length === 0;
+}
+window.rmStaged = i => { staged.splice(i,1); renderStaged(); };
+
+mupl.addEventListener('click', async () => {
+  if (!staged.length) return;
+  mupl.disabled = true; mupl.textContent = 'Uploading…';
+  try {
+    const sid2 = await ensureSid();
+    const fd = new FormData();
+    staged.forEach(f => fd.append('files', f));
+    const r = await fetch(`${API}/upload?session_id=${sid2}`, {method:'POST', body:fd});
+    if (!r.ok) throw new Error((await r.json()).detail || 'Upload failed');
+    const d = await r.json();
+
+    // Count existing types to assign sequential labels
+    let vi = S.files.filter(f=>f.type==='video').length;
+    let ai = S.files.filter(f=>f.type==='audio').length;
+    let ii = S.files.filter(f=>f.type==='image').length;
+
+    for (const it of d.uploaded) {
+      if (it.type==='video') vi++;
+      else if (it.type==='audio') ai++;
+      else ii++;
+      const label = it.type==='video' ? `video${vi}`
+                  : it.type==='audio' ? `audio${ai}`
+                  : `image${ii}`;
+      const purl = `${API}/preview/upload/${it.file_id}`;
+      const needsTranscription = (it.type==='video' || it.type==='audio');
+      S.files.push({
+        ...it, label, purl,
+        srt_path: null,
+        transcribing: needsTranscription,
+      });
+    }
+
+    umod.classList.remove('on'); staged = [];
+
+    // Auto-preview first media (video preferred, then audio)
+    const firstMedia = S.files.find(f => (f.type==='video'||f.type==='audio') && !S.origUrl);
+    if (firstMedia) {
+      S.origUrl = firstMedia.purl;
+      S.origIsAudio = firstMedia.type === 'audio';
+      S.curUrl = firstMedia.purl;
+      S.curIsAudio = S.origIsAudio;
+      setPreview(firstMedia);
+      empty.style.display = 'none';
+      sbtn.disabled = false;
+    }
+
+    renderThumbs();
+    hideSugg();
+    tip.classList.remove('on');
+    localStorage.setItem('ve_seen','1');
+
+    // Poll for transcription completion
+    startSrtPoll(sid2);
+
+  } catch(e) { alert('Upload failed: ' + e.message); }
+  finally { mupl.disabled = false; mupl.textContent = 'Upload'; }
+});
+
+// ════════════════════════════════════════════
+// SRT TRANSCRIPTION POLLING
+// ════════════════════════════════════════════
+function startSrtPoll(sid2) {
+  // Only poll if there are files still transcribing
+  if (!S.files.some(f => f.transcribing)) return;
+  clearTimeout(pollTimer);
+  let attempts = 0;
+  const MAX = 30; // 30 × 3s = 90s max
+
+  async function poll() {
+    if (attempts++ >= MAX) return;
+    try {
+      const r = await fetch(`${API}/assets/${sid2}`);
+      if (!r.ok) return;
+      const d = await r.json();
+      let changed = false;
+      for (const asset of d.assets) {
+        const f = S.files.find(x => x.file_id === asset.file_id);
+        if (!f || !f.transcribing) continue;
+        // srt_path is a string path when ready, null when unavailable/pending
+        if (asset.srt_path !== null && asset.srt_path !== undefined) {
+          f.srt_path = asset.srt_path;
+          f.transcribing = false;
+          changed = true;
+        }
+      }
+      if (changed) renderThumbs();
+      // Keep polling if any still transcribing
+      if (S.files.some(f => f.transcribing)) {
+        pollTimer = setTimeout(poll, 3000);
+      }
+    } catch(_) {}
+  }
+
+  pollTimer = setTimeout(poll, 3000);
+}
+
+// ════════════════════════════════════════════
+// THUMBNAILS
+// ════════════════════════════════════════════
+const AUDIO_ICON_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`;
+
+function renderThumbs() {
+  tstrip.innerHTML = '';
+  if (!S.files.length) { tstrip.classList.remove('on'); return; }
+  tstrip.classList.add('on');
+  S.files.forEach((f,i) => {
+    const el = document.createElement('div');
+    el.className = 'ti' + (f.purl===S.curUrl ? ' sel' : '');
+    el.dataset.i = i;
+    el.title = `${f.label}: ${f.filename}`;
+
+    if (f.type === 'image') {
+      const img = document.createElement('img');
+      img.src = f.purl; img.loading = 'lazy';
+      el.appendChild(img);
+    } else if (f.type === 'audio') {
+      const icon = document.createElement('div'); icon.className = 'aicon';
+      icon.innerHTML = AUDIO_ICON_SVG;
+      el.appendChild(icon);
+    } else {
+      // video or output
+      const cv = document.createElement('canvas'); cv.width=60; cv.height=38;
+      el.appendChild(cv);
+      if (!isAudioExt(f.purl)) grabThumb(f.purl, cv);
+    }
+
+    // SRT badge
+    if (f.srt_path) {
+      const dot = document.createElement('div'); dot.className = 'srt-dot';
+      dot.title = 'Subtitles ready';
+      el.appendChild(dot);
+    } else if (f.transcribing) {
+      const spin = document.createElement('div'); spin.className = 'srt-spin';
+      spin.title = 'Transcribing…';
+      el.appendChild(spin);
+    }
+
+    const lbl = document.createElement('div'); lbl.className = 'tilbl'; lbl.textContent = f.label;
+    el.appendChild(lbl);
+
+    el.addEventListener('click', () => {
+      S.curUrl = f.purl;
+      S.curIsAudio = (f.type === 'audio') || isAudioExt(f.purl);
+      setPreview(f);
+      tstrip.querySelectorAll('.ti').forEach(t=>t.classList.remove('sel'));
+      el.classList.add('sel');
+    });
+    tstrip.appendChild(el);
+  });
+}
+
+function grabThumb(url, cv) {
+  const v = document.createElement('video');
+  v.src = url; v.muted = true; v.playsInline = true; v.preload = 'metadata';
+  v.addEventListener('loadedmetadata', () => { v.currentTime = Math.min(.5, v.duration*.1); });
+  v.addEventListener('seeked', () => {
+    cv.getContext('2d').drawImage(v,0,0,60,38); v.src='';
+  }, {once:true});
+}
+
+// Set the main preview - handles both video and audio files
+function setPreview(fileEntry) {
+  const isAudio = (fileEntry.type === 'audio') || isAudioExt(fileEntry.purl);
+  if (isAudio) {
+    // Show audio visualizer overlay
+    afname.textContent = fileEntry.filename || fileEntry.label;
+    const m = fileEntry.metadata || {};
+    ameta.textContent = [
+      m.duration, m.codec, m.sample_rate ? `${m.sample_rate}Hz` : null, m.bitrate
+    ].filter(Boolean).join(' · ');
+    avis.classList.add('on');
+    setVSrc(vmain, fileEntry.purl); // video element plays audio fine
+  } else {
+    avis.classList.remove('on');
+    setVSrc(vmain, fileEntry.purl);
+  }
+}
+
+function setVSrc(vel, url) {
+  if (!url) return;
+  const playing = !vel.paused;
+  vel.src = url; vel.load();
+  if (playing) vel.play().catch(()=>{});
+}
+
+// ════════════════════════════════════════════
+// CHAT
+// ════════════════════════════════════════════
+function hideSugg() { if (sugg.parentNode) sugg.parentNode.removeChild(sugg); }
+
+document.querySelectorAll('.sc').forEach(c => {
+  c.addEventListener('click', () => {
+    if (!S.files.length) { openModal(); return; }
+    ti2.value = c.textContent; ti2.focus(); resizeTA();
+    sbtn.disabled = !S.sid;
+  });
+});
+
+ti2.addEventListener('input', () => { resizeTA(); sbtn.disabled = !ti2.value.trim() || !S.sid; });
+ti2.addEventListener('keydown', e => { if (e.key==='Enter'&&!e.shiftKey) { e.preventDefault(); if (!sbtn.disabled) send(); }});
+sbtn.addEventListener('click', send);
+
+async function send() {
+  const txt = ti2.value.trim();
+  if (!txt || S.loading) return;
+  if (!S.sid) { addMsg('ai','Please upload a video or audio file first.',null,true); return; }
+  hideSugg();
+  ti2.value = ''; resizeTA(); sbtn.disabled = true;
+  S.loading = true;
+  addMsg('user', txt);
+  const ldg = addLoading();
+  try {
+    const r = await fetch(`${API}/chat`, {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({session_id: S.sid, message: txt})
+    });
+    if (!r.ok) { const e=await r.json(); throw new Error(e.detail||'Something went wrong'); }
+    const d = await r.json();
+    ldg.remove();
+
+    // Detect output type from the path the backend returns
+    const outPath = d.output_path || '';
+    const outIsAudio = isAudioExt(outPath);
+    const outExt = extOf(outPath) || '.mp4';
+    const outName = `output_${d.output_id.slice(0,8)}${outExt}`;
+
+    S.latestId = d.output_id;
+    S.latestUrl = `${API}/download/${d.output_id}`;
+    S.latestIsAudio = outIsAudio;
+    S.curUrl = S.latestUrl;
+    S.curIsAudio = outIsAudio;
+
+    // Auto-switch preview to the new output
+    if (outIsAudio) {
+      afname.textContent = outName;
+      ameta.textContent = '';
+      avis.classList.add('on');
+      setVSrc(vmain, S.latestUrl);
+    } else {
+      avis.classList.remove('on');
+      setVSrc(vmain, S.latestUrl);
+    }
+
+    dlvbtn.style.display = 'flex';
+    dlvbtn.onclick = () => dlFile(S.latestUrl, outName);
+
+    const oi = S.files.filter(f=>f.type==='output').length + 1;
+    S.files.push({
+      file_id: d.output_id,
+      filename: outName,
+      type: 'output',
+      label: `output${oi}`,
+      purl: S.latestUrl,
+      srt_path: null,
+      transcribing: false,
+      metadata: {},
+    });
+    renderThumbs();
+    addMsg('ai', friendly(txt, outIsAudio), d, false, outIsAudio, outName);
+
+  } catch(e) {
+    ldg.remove();
+    addMsg('ai', e.message || 'Something went wrong — try rephrasing your edit.', null, true);
+  } finally {
+    S.loading = false;
+    sbtn.disabled = !ti2.value.trim();
+  }
+}
+
+function friendly(p, isAudio) {
+  const l = p.toLowerCase();
+  if (isAudio || /extract.audio|audio.only/.test(l)) return 'Done! Audio extracted.';
+  if (/black.white|greyscale|grayscale/.test(l)) return 'Done! Converted to black and white.';
+  if (/speed.?up|2x|3x|fast/.test(l)) return 'Done! Speed increased.';
+  if (/slow.?mo|slow down|0\.5x/.test(l)) return 'Done! Slowed it down.';
+  if (/fade/.test(l)) return 'Done! Fade effect applied.';
+  if (/cut|trim/.test(l)) return 'Done! Video trimmed.';
+  if (/sepia/.test(l)) return 'Done! Sepia tone applied.';
+  if (/blur/.test(l)) return 'Done! Blur applied.';
+  if (/rotate|flip/.test(l)) return 'Done! Transformation applied.';
+  if (/bright|contrast|saturat/.test(l)) return 'Done! Colors adjusted.';
+  if (/merge|concat|combine|stitch/.test(l)) return 'Done! Videos merged.';
+  if (/mute|remove.audio|no.audio/.test(l)) return 'Done! Audio removed.';
+  if (/burn.sub|subtitle|caption/.test(l)) return 'Done! Subtitles burned in.';
+  if (/background.music|add.music|add.audio/.test(l)) return 'Done! Audio track added.';
+  if (/normaliz|loudness/.test(l)) return 'Done! Audio normalized.';
+  if (/noise|clean.audio/.test(l)) return 'Done! Audio cleaned up.';
+  if (/stabiliz/.test(l)) return 'Done! Video stabilized.';
+  return 'Done! Your video has been updated.';
+}
+
+function addMsg(role, content, data, isErr, outIsAudio, outName) {
+  const d = document.createElement('div');
+  d.className = `msg ${role==='user'?'mu':'mai'}${isErr?' err':''} fi`;
+  const b = document.createElement('div'); b.className = 'mb'; b.textContent = content;
+  d.appendChild(b);
+
+  if (data && data.output_id) {
+    if (outIsAudio) {
+      // Audio output: show a simple audio chip instead of video thumbnail
+      const aw = document.createElement('div'); aw.className = 'mthumb-audio';
+      aw.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><span>${outName || 'audio output'}</span>`;
+      aw.addEventListener('click', () => {
+        S.curUrl = `${API}/download/${data.output_id}`;
+        S.curIsAudio = true;
+        afname.textContent = outName || 'audio output';
+        ameta.textContent = '';
+        avis.classList.add('on');
+        setVSrc(vmain, S.curUrl);
+      });
+      d.appendChild(aw);
+    } else {
+      // Video output: show mini video thumbnail
+      const tw = document.createElement('div'); tw.className = 'mthumb';
+      const vt = document.createElement('video');
+      vt.src = `${API}/download/${data.output_id}`;
+      vt.muted = true; vt.playsInline = true; vt.preload = 'metadata';
+      vt.style.cssText='width:100%;height:76px;object-fit:cover;display:block;';
+      vt.addEventListener('loadedmetadata',()=>{vt.currentTime=.5;});
+      const po = document.createElement('div'); po.className='mplay';
+      po.innerHTML='<svg width="22" height="22" viewBox="0 0 24 24" fill="white"><polygon points="5 3 19 12 5 21 5 3"/></svg>';
+      tw.appendChild(vt); tw.appendChild(po);
+      tw.addEventListener('click',()=>{
+        S.curUrl = `${API}/download/${data.output_id}`;
+        S.curIsAudio = false;
+        avis.classList.remove('on');
+        setVSrc(vmain, S.curUrl);
+      });
+      d.appendChild(tw);
+    }
+
+    // Show command toggle
+    const ct = document.createElement('button'); ct.className='ctog';
+    ct.innerHTML='<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg> Show command';
+    const cc = document.createElement('div'); cc.className='ccod'; cc.textContent=data.command_executed;
+    ct.addEventListener('click',()=>{
+      const v=cc.classList.toggle('on');
+      ct.childNodes[1].nodeValue = (v?' Hide command':' Show command');
+    });
+    d.appendChild(ct); d.appendChild(cc);
+
+    // Download button
+    const ma = document.createElement('div'); ma.className='macts';
+    const db = document.createElement('button'); db.className='mdl'; db.textContent='Download';
+    const fname = outName || `output_${data.output_id.slice(0,8)}.mp4`;
+    db.addEventListener('click',()=>dlFile(`${API}/download/${data.output_id}`, fname));
+    ma.appendChild(db); d.appendChild(ma);
+  }
+
+  msgs.appendChild(d);
+  msgs.scrollTop = msgs.scrollHeight;
+  return d;
+}
+
+function addLoading() {
+  const d = document.createElement('div'); d.className='msg mai ld fi';
+  d.innerHTML='<div class="mb"><div class="dots"><div class="dot"></div><div class="dot"></div><div class="dot"></div></div>Editing your media…</div>';
+  msgs.appendChild(d); msgs.scrollTop=msgs.scrollHeight; return d;
+}
+
+// ════════════════════════════════════════════
+// VIDEO / AUDIO CONTROLS
+// ════════════════════════════════════════════
+function setupVideo() {
+  vmain.addEventListener('timeupdate', updProg);
+  vmain.addEventListener('loadedmetadata', updProg);
+  vmain.addEventListener('play', () => {
+    pli.style.display='none'; pai.style.display='';
+    avis.classList.remove('paused');
+  });
+  vmain.addEventListener('pause', () => {
+    pli.style.display=''; pai.style.display='none';
+    avis.classList.add('paused');
+  });
+  ppbtn.addEventListener('click', togglePlay);
+  vmain.addEventListener('click', () => { if (vmain.src) togglePlay(); });
+  q('pbar').addEventListener('click', e => {
+    const r = e.currentTarget.getBoundingClientRect();
+    if (vmain.duration) vmain.currentTime = ((e.clientX-r.left)/r.width)*vmain.duration;
+  });
+  fsbtn.addEventListener('click', () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else vbg.requestFullscreen().catch(()=>{});
+  });
+  cmpbtn.addEventListener('click', toggleCmp);
+}
+
+function togglePlay() {
+  if (vmain.paused) vmain.play().catch(()=>{}); else vmain.pause();
+}
+
+function updProg() {
+  const c=vmain.currentTime||0, du=vmain.duration||0;
+  pfill.style.width = du ? `${(c/du)*100}%` : '0%';
+  tdsp.textContent = `${ft(c)} / ${ft(du)}`;
+}
+
+function ft(s) {
+  if(!s||isNaN(s)) return '0:00';
+  return `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`;
+}
+
+function toggleCmp() {
+  if (!S.origUrl || !S.latestUrl) return;
+  S.compare = !S.compare;
+  vbg.classList.toggle('cmp-mode', S.compare);
+  cmpbtn.classList.toggle('on', S.compare);
+  if (S.compare) {
+    avis.classList.remove('on'); // compare only makes sense for video
+    setVSrc(vmain, S.origUrl);
+    setVSrc(vcmp, S.latestUrl);
+    vcmp.currentTime = vmain.currentTime;
+    vmain.addEventListener('play', syncPlay);
+    vmain.addEventListener('pause', syncPause);
+    vmain.addEventListener('seeked', syncSeek);
+  } else {
+    vmain.removeEventListener('play', syncPlay);
+    vmain.removeEventListener('pause', syncPause);
+    vmain.removeEventListener('seeked', syncSeek);
+    vcmp.src = '';
+    if (S.curIsAudio) {
+      avis.classList.add('on');
+    }
+    setVSrc(vmain, S.latestUrl || S.origUrl);
+  }
+}
+const syncPlay = () => vcmp.play().catch(()=>{});
+const syncPause = () => vcmp.pause();
+const syncSeek = () => { vcmp.currentTime = vmain.currentTime; };
+
+function setupCmpDrag() {
+  cdiv.addEventListener('mousedown', e => { cmpDrag=true; e.preventDefault(); });
+  document.addEventListener('mousemove', e => {
+    if (!cmpDrag) return;
+    const r = vbg.getBoundingClientRect();
+    const p = Math.max(10, Math.min(90, ((e.clientX-r.left)/r.width)*100));
+    cdiv.style.left = p+'%';
+    vcmp.style.clipPath = `inset(0 0 0 ${p}%)`;
+    document.querySelector('.clabel:first-child').style.flex = String(p/10);
+    document.querySelector('.clabel:last-child').style.flex = String((100-p)/10);
+  });
+  document.addEventListener('mouseup', () => { cmpDrag=false; });
+}
+
+// ════════════════════════════════════════════
+// CHAT PANEL DRAG + MINIMIZE
+// ════════════════════════════════════════════
+function setupDrag() {
+  chdr.addEventListener('mousedown', e => {
+    if (e.target.closest('button')) return;
+    drag.on=true; drag.sx=e.clientX; drag.sy=e.clientY;
+    const r=chat.getBoundingClientRect();
+    drag.ox=window.innerWidth-r.right; drag.oy=window.innerHeight-r.bottom;
+    e.preventDefault();
+  });
+  document.addEventListener('mousemove', e => {
+    if (!drag.on) return;
+    const nr = Math.max(8, Math.min(window.innerWidth-120, drag.ox+(drag.sx-e.clientX)));
+    const nb = Math.max(8, Math.min(window.innerHeight-60, drag.oy+(e.clientY-drag.sy)));
+    chat.style.right=nr+'px'; chat.style.bottom=nb+'px';
+  });
+  document.addEventListener('mouseup', () => { drag.on=false; });
+}
+
+q('minbtn').addEventListener('click', () => {
+  S.minimized = !S.minimized;
+  chat.classList.toggle('min', S.minimized);
+  q('minbtn').innerHTML = S.minimized
+    ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 15l-6-6-6 6"/></svg>'
+    : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14"/></svg>';
+});
+
+// ════════════════════════════════════════════
+// IDLE FADE
+// ════════════════════════════════════════════
+function setupIdle() {
+  const show = () => {
+    document.body.classList.remove('idle');
+    clearTimeout(idleT);
+    idleT = setTimeout(() => {
+      if (vmain.src && !vmain.paused) document.body.classList.add('idle');
+    }, 3000);
+  };
+  ['mousemove','mousedown','keydown','touchstart'].forEach(ev => {
+    document.addEventListener(ev, show, {passive:true});
+  });
+}
+
+// ════════════════════════════════════════════
+// TEXTAREA AUTO-RESIZE
+// ════════════════════════════════════════════
+function setupResize() { ti2.addEventListener('input', resizeTA); }
+function resizeTA() { ti2.style.height='auto'; ti2.style.height=Math.min(ti2.scrollHeight,110)+'px'; }
+
+// ════════════════════════════════════════════
+// DOWNLOAD
+// ════════════════════════════════════════════
+function dlFile(url, name) { const a=document.createElement('a'); a.href=url; a.download=name; a.click(); }
+
+// ════════════════════════════════════════════
+// MISC
+// ════════════════════════════════════════════
+q('tipx').addEventListener('click', () => { tip.classList.remove('on'); localStorage.setItem('ve_seen','1'); });
+q('setbtn').addEventListener('click', () => {
+  const info = `Backend: ${window.location.origin}\nSession: ${S.sid || 'none'}\nFiles: ${S.files.length}`;
+  alert(info);
+});
+
+init();
+</script>
+</body>
+</html>
