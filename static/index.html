@@ -328,6 +328,10 @@ body.idle .fl:hover{opacity:1;pointer-events:auto;}
   </div>
   <div id="sid">no session</div>
   <div id="tbr">
+    <div id="modesw">
+      <button class="mtab on" id="mtab-chat">Chat</button>
+      <button class="mtab" id="mtab-tmpl">Template</button>
+    </div>
     <button class="ibtn" id="newsbtn" title="New session">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M5 12h14"/></svg>
     </button>
@@ -447,6 +451,74 @@ body.idle .fl:hover{opacity:1;pointer-events:auto;}
     <div id="mact">
       <button class="bsec" id="mcanc">Cancel</button>
       <button class="bpri" id="mupl" disabled>Upload</button>
+    </div>
+  </div>
+</div>
+
+<!-- Auto-Enhance Template panel -->
+<style>
+#modesw{display:flex;gap:2px;background:rgba(255,255,255,.06);border-radius:8px;padding:2px;margin-right:6px;}
+.mtab{border:none;background:transparent;color:rgba(255,255,255,.6);font-size:12px;font-weight:600;
+  padding:5px 12px;border-radius:6px;cursor:pointer;font-family:inherit;}
+.mtab.on{background:var(--accent);color:#fff;}
+#tmpl{position:fixed;right:18px;bottom:18px;width:420px;max-width:calc(100vw - 36px);
+  max-height:calc(100vh - 96px);display:none;flex-direction:column;
+  background:rgba(18,18,22,.97);border:1px solid var(--border);border-radius:14px;
+  overflow:hidden;z-index:30;backdrop-filter:blur(12px);box-shadow:0 12px 40px rgba(0,0,0,.5);}
+#tmplhdr{display:flex;align-items:center;gap:8px;padding:13px 16px;font-size:13px;font-weight:700;
+  border-bottom:1px solid var(--border);color:#fff;flex-shrink:0;}
+#tmplbody{padding:14px 16px;overflow-y:auto;}
+.tdesc{font-size:12px;color:rgba(255,255,255,.55);line-height:1.5;margin:0 0 12px;}
+#tfinp{display:block;width:100%;font-size:12px;color:var(--text);margin-bottom:10px;}
+#trun,#tdl,#treset{width:100%;border:none;border-radius:8px;padding:10px;font-size:13px;font-weight:600;
+  cursor:pointer;font-family:inherit;margin-top:8px;}
+#trun{background:var(--accent);color:#fff;}
+#trun:disabled{background:rgba(255,255,255,.1);color:rgba(255,255,255,.4);cursor:not-allowed;}
+#tdl{background:var(--accent);color:#fff;}
+#treset{background:rgba(255,255,255,.08);color:var(--text);}
+#tbarwrap{height:6px;background:rgba(255,255,255,.08);border-radius:3px;overflow:hidden;margin:12px 0 6px;}
+#tbar{height:100%;width:0%;background:var(--accent);border-radius:3px;transition:width .4s ease;}
+#tstatus{font-size:11px;color:rgba(255,255,255,.6);font-family:monospace;margin-bottom:8px;}
+#tsteps{list-style:none;margin:0;padding:0;}
+.tstep{font-size:12px;padding:4px 0;display:flex;gap:8px;align-items:baseline;line-height:1.4;}
+.tstep .ti2c{width:14px;flex-shrink:0;font-weight:700;}
+.tstep.pending{opacity:.45;}
+.tstep.running{color:var(--accent);}
+.tstep.done{color:#4ade80;}
+.tstep.skipped{color:rgba(255,255,255,.45);}
+.tstep.error{color:#f87171;}
+.tstep em{font-style:normal;opacity:.7;}
+#tresult{margin-top:14px;border-top:1px solid var(--border);padding-top:12px;}
+.trow{font-size:12px;margin-bottom:6px;color:var(--text);}
+.trow.tmuted{color:rgba(255,255,255,.5);font-size:11px;}
+#tlogo{max-width:120px;border-radius:8px;border:1px solid var(--border);margin:8px 0;background:#fff;}
+#tmetrics{width:100%;border-collapse:collapse;font-size:11px;margin-top:8px;}
+#tmetrics th,#tmetrics td{text-align:left;padding:4px 6px;border-bottom:1px solid var(--border);}
+#tmetrics th{color:rgba(255,255,255,.5);font-weight:600;}
+</style>
+<div id="tmpl">
+  <div id="tmplhdr">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--accent)">
+      <path d="M12 2l2.4 7.4H22l-6 4.5 2.3 7.1-6.3-4.6L5.7 21l2.3-7.1-6-4.5h7.6z"/>
+    </svg>
+    <span>Auto-Enhance Template</span>
+  </div>
+  <div id="tmplbody">
+    <p class="tdesc">One click: upscale &amp; enhance → noise reduction → subtitle generation &amp; embedding →
+      AI topic extraction → brand logo → fade in/out → quality metrics → final render.</p>
+    <input type="file" id="tfinp" accept="video/*,.mp4,.mov,.avi,.mkv,.webm,.m4v">
+    <button id="trun" disabled>🚀 Run pipeline</button>
+    <div id="tprog" hidden>
+      <div id="tbarwrap"><div id="tbar"></div></div>
+      <div id="tstatus"></div>
+      <ul id="tsteps"></ul>
+    </div>
+    <div id="tresult" hidden>
+      <div id="ttopic"></div>
+      <img id="tlogo" hidden alt="Generated logo">
+      <table id="tmetrics"></table>
+      <button id="tdl">⬇ Download enhanced video</button>
+      <button id="treset">Start over</button>
     </div>
   </div>
 </div>
@@ -1089,6 +1161,136 @@ q('setbtn').addEventListener('click', () => {
 });
 
 init();
+</script>
+
+<script>
+// ════════════════════════════════════════════
+// AUTO-ENHANCE TEMPLATE (separate from chat)
+// ════════════════════════════════════════════
+(function () {
+  const g = id => document.getElementById(id);
+  const chatPanel = g('chat'), tmplPanel = g('tmpl');
+  const mtabChat = g('mtab-chat'), mtabTmpl = g('mtab-tmpl');
+
+  function setMode(m) {
+    const t = (m === 'tmpl');
+    tmplPanel.style.display = t ? 'flex' : 'none';
+    chatPanel.style.display = t ? 'none' : '';
+    mtabTmpl.classList.toggle('on', t);
+    mtabChat.classList.toggle('on', !t);
+  }
+  mtabChat.addEventListener('click', () => setMode('chat'));
+  mtabTmpl.addEventListener('click', () => setMode('tmpl'));
+  setMode('chat');
+
+  const tfinp = g('tfinp'), trun = g('trun'), tprog = g('tprog'), tbar = g('tbar'),
+        tstatus = g('tstatus'), tsteps = g('tsteps'), tresult = g('tresult'),
+        ttopic = g('ttopic'), tlogo = g('tlogo'), tmetrics = g('tmetrics'),
+        tdl = g('tdl'), treset = g('treset');
+
+  const ICON = { pending: '○', running: '…', done: '✓', skipped: '–', error: '✕' };
+  let tjob = null, tpoll = null;
+
+  tfinp.addEventListener('change', () => { trun.disabled = !tfinp.files.length; });
+
+  trun.addEventListener('click', async () => {
+    if (!tfinp.files.length) return;
+    trun.disabled = true;
+    tprog.hidden = false; tresult.hidden = true;
+    tsteps.innerHTML = ''; tbar.style.width = '0%';
+    tstatus.textContent = 'Uploading…';
+    const fd = new FormData();
+    fd.append('file', tfinp.files[0]);
+    try {
+      const r = await fetch(`${API}/template/run`, { method: 'POST', body: fd });
+      if (!r.ok) {
+        let msg = r.statusText;
+        try { msg = (await r.json()).detail || msg; } catch (e) {}
+        throw new Error(msg);
+      }
+      tjob = (await r.json()).job_id;
+      poll();
+    } catch (e) {
+      tstatus.textContent = 'Error: ' + e.message;
+      trun.disabled = false;
+    }
+  });
+
+  async function poll() {
+    if (!tjob) return;
+    try {
+      const r = await fetch(`${API}/template/status/${tjob}`);
+      const d = await r.json();
+      render(d);
+      if (d.status === 'queued' || d.status === 'running') {
+        tpoll = setTimeout(poll, 1500);
+        return;
+      }
+      if (d.status === 'error') {
+        tstatus.textContent = 'Failed: ' + (d.error || 'unknown error');
+        trun.disabled = false;
+        return;
+      }
+      showResult(d);
+    } catch (e) {
+      tstatus.textContent = 'Status error: ' + e.message;
+      tpoll = setTimeout(poll, 2500);
+    }
+  }
+
+  function render(d) {
+    tbar.style.width = Math.round((d.progress || 0) * 100) + '%';
+    tstatus.textContent = 'Status: ' + d.status;
+    tsteps.innerHTML = (d.steps || []).map(s =>
+      `<li class="tstep ${s.status}"><span class="ti2c">${ICON[s.status] || '○'}</span>` +
+      `<span>${s.label}${s.detail ? ` <em>— ${s.detail}</em>` : ''}</span></li>`
+    ).join('');
+  }
+
+  function showResult(d) {
+    tstatus.textContent = 'Complete!';
+    tresult.hidden = false;
+    let html = '';
+    if (d.topic)       html += `<div class="trow"><b>Topic:</b> ${d.topic}</div>`;
+    if (d.brand_name)  html += `<div class="trow"><b>Brand:</b> ${d.brand_name}</div>`;
+    if (d.keywords && d.keywords.length)
+      html += `<div class="trow"><b>Keywords:</b> ${d.keywords.join(', ')}</div>`;
+    if (d.summary)     html += `<div class="trow tmuted">${d.summary}</div>`;
+    ttopic.innerHTML = html;
+
+    if (d.logo_available) {
+      tlogo.hidden = false;
+      tlogo.src = `${API}/template/logo/${tjob}?t=${Date.now()}`;
+    } else {
+      tlogo.hidden = true;
+    }
+
+    const b = (d.metrics && d.metrics.before) || {}, a = (d.metrics && d.metrics.after) || {};
+    const rows = [['Resolution', 'resolution'], ['FPS', 'fps'], ['Bitrate', 'bitrate'],
+                  ['Size (MB)', 'size_mb'], ['Duration', 'duration']];
+    tmetrics.innerHTML = '<tr><th></th><th>Before</th><th>After</th></tr>' +
+      rows.map(([lab, k]) =>
+        `<tr><td>${lab}</td><td>${b[k] ?? '—'}</td><td>${a[k] ?? '—'}</td></tr>`).join('');
+
+    // Load the finished video into the main background player.
+    const url = `${API}/template/result/${tjob}?t=${Date.now()}`;
+    const name = `enhanced_${tjob.slice(0, 8)}.mp4`;
+    empty.style.display = 'none';
+    setVSrc(vmain, url);
+    dlvbtn.style.display = '';
+    dlvbtn.onclick = () => dlFile(url, name);
+    tdl.onclick = () => dlFile(url, name);
+    trun.disabled = false;
+  }
+
+  treset.addEventListener('click', () => {
+    clearTimeout(tpoll);
+    tjob = null;
+    tprog.hidden = true; tresult.hidden = true;
+    tfinp.value = ''; trun.disabled = true;
+    tstatus.textContent = '';
+  });
+})();
 </script>
 </body>
 </html>

@@ -1,3 +1,5 @@
+import time
+
 import requests
 import streamlit as st
 
@@ -15,6 +17,7 @@ _DEFAULTS = {
     "downloads":    {},      # output_id -> (bytes, filename)
     "latest_output_id":   None,   # output_id of the most recent successful edit
     "latest_output_name": None,
+    "tmpl_job_id":        None,   # active Auto-Enhance Template job
 }
 for k, v in _DEFAULTS.items():
     if k not in st.session_state:
@@ -39,6 +42,125 @@ def backend_error(e: requests.HTTPError) -> str:
         return e.response.json().get("detail", e.response.text)
     except Exception:
         return e.response.text
+
+
+# ── Auto-Enhance Template tab ───────────────────────────────────────────────────
+_STEP_ICON = {"pending": "⚪", "running": "⏳", "done": "✅", "skipped": "➖", "error": "❌"}
+
+
+def render_template_tab():
+    st.markdown("## ✨ Auto-Enhance Template")
+    st.caption(
+        "One-click pipeline: upscale & enhance → noise reduction → subtitle generation "
+        "& embedding → AI topic extraction → brand logo → fade in/out → quality metrics "
+        "→ final render. Independent of the chat editor."
+    )
+
+    up = st.file_uploader(
+        "Upload a video to enhance",
+        type=["mp4", "mov", "avi", "mkv", "webm", "m4v"],
+        key="tmpl_upload",
+    )
+    if up is not None and st.button("🚀 Run pipeline", type="primary", key="tmpl_run"):
+        with st.spinner("Starting pipeline…"):
+            try:
+                r = requests.post(
+                    f"{BACKEND}/template/run",
+                    files=[("file", (up.name, up.getvalue(), "application/octet-stream"))],
+                    timeout=120,
+                )
+                r.raise_for_status()
+                st.session_state.tmpl_job_id = r.json()["job_id"]
+                st.rerun()
+            except requests.exceptions.ConnectionError:
+                st.error("Cannot reach backend — is `uvicorn main:app --port 8067` running?")
+            except requests.HTTPError as e:
+                st.error(f"Failed to start: {backend_error(e)}")
+
+    job_id = st.session_state.get("tmpl_job_id")
+    if not job_id:
+        return
+
+    try:
+        resp = requests.get(f"{BACKEND}/template/status/{job_id}", timeout=30)
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as e:
+        st.error(f"Could not fetch status: {e}")
+        if st.button("Start over", key="tmpl_reset_err"):
+            st.session_state.tmpl_job_id = None
+            st.rerun()
+        return
+
+    status = data["status"]
+    st.progress(data["progress"], text=f"Status: {status}")
+    for step in data["steps"]:
+        line = f"{_STEP_ICON.get(step['status'], '⚪')} **{step['label']}**"
+        if step["detail"]:
+            line += f" — {step['detail']}"
+        st.markdown(line)
+
+    if status == "error":
+        st.error(f"Pipeline failed: {data.get('error')}")
+        if st.button("Start over", key="tmpl_reset_fail"):
+            st.session_state.tmpl_job_id = None
+            st.rerun()
+        return
+
+    if status in ("queued", "running"):
+        time.sleep(1.5)
+        st.rerun()
+        return
+
+    # ── Completed ──
+    st.success("Pipeline complete!")
+
+    if data.get("topic"):
+        st.markdown(f"**Topic:** {data['topic']}")
+    if data.get("summary"):
+        st.caption(data["summary"])
+    if data.get("brand_name"):
+        st.markdown(f"**Brand:** {data['brand_name']}")
+    if data.get("keywords"):
+        st.markdown("**Keywords:** " + ", ".join(data["keywords"]))
+
+    col_v, col_l = st.columns([2, 1])
+    with col_v:
+        try:
+            v = requests.get(f"{BACKEND}/template/result/{job_id}", timeout=180)
+            v.raise_for_status()
+            st.video(v.content)
+            st.download_button(
+                "⬇ Download enhanced video", v.content,
+                file_name=f"enhanced_{job_id[:8]}.mp4", mime="video/mp4",
+                key="tmpl_dl",
+            )
+        except Exception as e:
+            st.warning(f"Could not load result video: {e}")
+    with col_l:
+        if data.get("logo_available"):
+            try:
+                lg = requests.get(f"{BACKEND}/template/logo/{job_id}", timeout=60)
+                lg.raise_for_status()
+                st.image(lg.content, caption="Generated logo", use_container_width=True)
+            except Exception:
+                st.caption("Logo unavailable.")
+        else:
+            st.caption("No logo generated (set OPENAI_API_KEY to enable).")
+
+    m = data.get("metrics", {})
+    if m.get("before") and m.get("after"):
+        b, a = m["before"], m["after"]
+        st.markdown("**Quality metrics (before → after)**")
+        st.table({
+            "Metric": ["Resolution", "FPS", "Bitrate", "Size (MB)", "Duration"],
+            "Before": [b.get("resolution"), b.get("fps"), b.get("bitrate"), b.get("size_mb"), b.get("duration")],
+            "After":  [a.get("resolution"), a.get("fps"), a.get("bitrate"), a.get("size_mb"), a.get("duration")],
+        })
+
+    if st.button("Start over", key="tmpl_reset_done"):
+        st.session_state.tmpl_job_id = None
+        st.rerun()
 
 
 # ── Sidebar ───────────────────────────────────────────────────────────────────
@@ -165,6 +287,17 @@ with st.sidebar:
             reset()
             st.rerun()
 
+
+# ── Mode switch: Chat editor (existing) vs Auto-Enhance Template (new) ──────────
+_mode = st.radio(
+    "Mode",
+    ["💬 Chat Editor", "✨ Auto-Enhance Template"],
+    horizontal=True,
+    label_visibility="collapsed",
+)
+if _mode == "✨ Auto-Enhance Template":
+    render_template_tab()
+    st.stop()
 
 # ── Main area ─────────────────────────────────────────────────────────────────
 if not st.session_state.session_id or not st.session_state.videos:
