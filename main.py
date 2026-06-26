@@ -1,7 +1,4 @@
 import asyncio
-import ctypes
-import glob as _glob
-import json
 import logging
 import re
 import shlex
@@ -12,21 +9,17 @@ from typing import Optional
 
 import httpx
 
-# Preload the GPU-compiled ctranslate2 shared lib so faster-whisper finds it
-# regardless of whether LD_LIBRARY_PATH was set externally.
-_CT2_DIR = Path(__file__).parent / "env/lib/python3.12/site-packages/ctranslate2"
-for _so in _glob.glob(str(_CT2_DIR / "libctranslate2.so.4")):
-    try:
-        ctypes.CDLL(_so, mode=ctypes.RTLD_GLOBAL)
-    except OSError:
-        pass
-
-from faster_whisper import WhisperModel
 from fastapi import BackgroundTasks, FastAPI, File, Query, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+
+from media import (
+    AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS, _AUDIO_MIME,
+    ffprobe_audio, ffprobe_image, ffprobe_video,
+    get_whisper_model, segments_to_srt,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -41,31 +34,12 @@ OUTPUTS_DIR   = Path("outputs")
 SUBTITLES_DIR = Path("subtitles")
 LLAMA_URL = "http://localhost:8069/v1/chat/completions"
 
-VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".flv", ".m4v", ".ts"}
-AUDIO_EXTS = {".mp3", ".wav", ".aac", ".flac", ".ogg", ".m4a"}
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif"}
-
-_AUDIO_MIME = {
-    ".mp3": "audio/mpeg", ".wav": "audio/wav", ".aac": "audio/aac",
-    ".flac": "audio/flac", ".ogg": "audio/ogg", ".m4a": "audio/mp4",
-}
-
 UPLOADS_DIR.mkdir(exist_ok=True)
 OUTPUTS_DIR.mkdir(exist_ok=True)
 SUBTITLES_DIR.mkdir(exist_ok=True)
 
-# ── Whisper model ─────────────────────────────────────────────────────────────
-try:
-    whisper_model = WhisperModel("medium", device="cuda", compute_type="float16")
-    log.info("faster-whisper: cuda / float16")
-except Exception as _we:
-    log.warning("CUDA unavailable, falling back to cpu/int8: %s", _we)
-    try:
-        whisper_model = WhisperModel("medium", device="cpu", compute_type="int8")
-        log.info("faster-whisper: cpu / int8")
-    except Exception as _we2:
-        log.error("Failed to load faster-whisper: %s", _we2)
-        whisper_model = None
+# ── Whisper model (loaded once, shared via media.get_whisper_model) ────────────
+whisper_model = get_whisper_model()
 
 # ── In-memory session store ───────────────────────────────────────────────────
 # sessions[session_id] = {
@@ -164,6 +138,10 @@ app.add_middleware(
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
+# ── Auto-Enhance Template feature (separate from the chat editor) ──────────────
+from template.router import router as template_router  # noqa: E402
+app.include_router(template_router)
+
 
 # ── Pydantic models ───────────────────────────────────────────────────────────
 class ChatRequest(BaseModel):
@@ -247,120 +225,7 @@ def _new_session() -> tuple[str, dict]:
     return session_id, session
 
 
-# ── FFprobe ───────────────────────────────────────────────────────────────────
-def _run_ffprobe(path: Path) -> dict:
-    cmd = ["ffprobe", "-v", "quiet", "-print_format", "json",
-           "-show_streams", "-show_format", str(path)]
-    log.info("ffprobe: %s", path.name)
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-    except FileNotFoundError:
-        log.error("ffprobe not found")
-        return {}
-    except subprocess.TimeoutExpired:
-        log.error("ffprobe timed out: %s", path.name)
-        return {}
-    if result.returncode != 0:
-        log.warning("ffprobe non-zero exit for %s: %s", path.name, result.stderr[:200])
-        return {}
-    try:
-        return json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return {}
-
-
-def _fmt_duration(secs: float) -> tuple[str, float]:
-    h, rem = divmod(int(secs), 3600)
-    m, s   = divmod(rem, 60)
-    return f"{h:02d}:{m:02d}:{s:02d}", secs
-
-
-def ffprobe_video(path: Path) -> dict:
-    data    = _run_ffprobe(path)
-    streams = data.get("streams", [])
-    fmt     = data.get("format", {})
-
-    video_s = next((s for s in streams if s.get("codec_type") == "video"), {})
-    has_aud = any(s.get("codec_type") == "audio" for s in streams)
-
-    try:
-        dur_str, dur_secs = _fmt_duration(float(fmt.get("duration", 0)))
-    except Exception:
-        dur_str, dur_secs = "unknown", 0.0
-
-    try:
-        num, den = video_s.get("r_frame_rate", "0/1").split("/")
-        fps = round(int(num) / int(den), 2)
-    except Exception:
-        fps = "unknown"
-
-    return {
-        "duration":      dur_str,
-        "duration_secs": dur_secs,
-        "fps":           fps,
-        "resolution":    f"{video_s.get('width','?')}x{video_s.get('height','?')}",
-        "codec":         video_s.get("codec_name", "unknown"),
-        "has_audio":     str(has_aud).lower(),
-    }
-
-
-def ffprobe_audio(path: Path) -> dict:
-    data    = _run_ffprobe(path)
-    streams = data.get("streams", [])
-    fmt     = data.get("format", {})
-
-    audio_s = next((s for s in streams if s.get("codec_type") == "audio"), {})
-
-    try:
-        dur_str, dur_secs = _fmt_duration(float(fmt.get("duration", 0)))
-    except Exception:
-        dur_str, dur_secs = "unknown", 0.0
-
-    try:
-        br = int(fmt.get("bit_rate", 0))
-        bitrate = f"{br // 1000}k" if br else "unknown"
-    except Exception:
-        bitrate = "unknown"
-
-    return {
-        "duration":      dur_str,
-        "duration_secs": dur_secs,
-        "sample_rate":   audio_s.get("sample_rate", "unknown"),
-        "channels":      audio_s.get("channels", "unknown"),
-        "codec":         audio_s.get("codec_name", "unknown"),
-        "bitrate":       bitrate,
-    }
-
-
-def ffprobe_image(path: Path) -> dict:
-    data   = _run_ffprobe(path)
-    vid_s  = next(
-        (s for s in data.get("streams", []) if s.get("codec_type") == "video"), {}
-    )
-    return {
-        "resolution": f"{vid_s.get('width','?')}x{vid_s.get('height','?')}",
-        "format":     vid_s.get("codec_name", "unknown"),
-    }
-
-
 # ── Transcription via faster-whisper ─────────────────────────────────────────
-def _srt_ts(secs: float) -> str:
-    h  = int(secs // 3600)
-    m  = int((secs % 3600) // 60)
-    s  = int(secs % 60)
-    ms = int(round((secs - int(secs)) * 1000))
-    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
-
-
-def segments_to_srt(segments: list) -> str:
-    blocks = []
-    for i, seg in enumerate(segments, 1):
-        text = seg.text.strip()
-        if text:
-            blocks.append(f"{i}\n{_srt_ts(seg.start)} --> {_srt_ts(seg.end)}\n{text}\n")
-    return "\n".join(blocks)
-
-
 async def transcribe_file(file_id: str, path: Path, session: dict, entry: dict) -> None:
     if whisper_model is None:
         log.warning("Whisper model unavailable — skipping %s", file_id)
