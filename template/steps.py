@@ -124,6 +124,43 @@ def transcribe_srt(src: Path, srt_path: Path) -> bool:
     return True
 
 
+# ── Step: logo clip (intro / outro bookend) ───────────────────────────────────
+
+def create_logo_clip(
+    logo_path: Path,
+    out_path: Path,
+    W: int,
+    H: int,
+    duration: float = 4.0,
+    bg: str = "black",
+) -> tuple[bool, str]:
+    """Render a short video clip: logo centered on a solid-colour background, fade in/out.
+
+    Called twice per job — once for intro.mp4, once for outro.mp4.
+    Returns (True, backend) on success, (False, stderr_tail) on failure. Never raises.
+    """
+    fade_out_st = max(0.0, duration - 0.5)
+    fc = (
+        f"[2:v]scale=iw*0.35:-1[lg];"
+        f"[0:v][lg]overlay=(W-w)/2:(H-h)/2,"
+        f"fade=t=in:st=0:d=0.5,"
+        f"fade=t=out:st={fade_out_st:.2f}:d=0.5[v]"
+    )
+    cmd = [
+        "ffmpeg", "-y",
+        "-f", "lavfi", "-i", f"color=c={bg}:size={W}x{H}:rate=25",
+        "-f", "lavfi", "-i", "aevalsrc=0:c=stereo:r=44100",
+        "-loop", "1", "-i", str(logo_path),
+        "-filter_complex", fc,
+        "-map", "[v]", "-map", "1:a",
+        "-t", str(duration),
+        "-c:v", "h264_nvenc", "-preset", "p5",
+        "-c:a", "aac", "-ar", "44100", "-b:a", "192k",
+        str(out_path),
+    ]
+    return _run_with_fallback(cmd)
+
+
 # ── Step: composite (logo overlay + subtitles burn + fades) ────────────────────
 def _overlay_xy(position: str, pad: int) -> str:
     return {
