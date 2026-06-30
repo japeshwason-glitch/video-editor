@@ -1,18 +1,20 @@
-"""Async orchestrator: runs the 8 template steps for a Job, updating its state.
+"""Async orchestrator: runs the 11 template steps for a Job, updating its state.
 
 Blocking work (FFmpeg, Whisper, provider HTTP) runs in the default executor so the
-event loop stays responsive. Non-critical steps (subtitles, topic, logo) degrade to
-'skipped' on failure; only the enhance and composite passes are fatal.
+event loop stays responsive. Non-critical steps (subtitles, topic, logo, bg_remove,
+logo_clips) degrade to 'skipped' on failure; only enhance, composite, and assemble
+are fatal.
 """
 import asyncio
 import functools
 import logging
+import shutil
 from pathlib import Path
 
 from . import steps
 from .config import TemplateConfig
 from .jobs import Job
-from .providers.logo import get_logo_provider
+from .providers.logo import get_logo_provider, remove_background_slazzer
 from .providers.topic import extract_topic
 
 log = logging.getLogger(__name__)
@@ -45,7 +47,7 @@ async def run_pipeline(job: Job, cfg: TemplateConfig) -> None:
         job.metrics["before"] = before
         job.set_step("probe", "done", before.get("resolution", ""))
 
-        # 2/3. Enhance (+ denoise, folded into one pass)
+        # 2/3. Enhance (+ denoise folded into one pass)
         job.set_step("enhance", "running")
         enhanced = workdir / "enhanced.mp4"
         ok, detail = await _ex(steps.enhance, src, enhanced, cfg, before)
@@ -61,8 +63,11 @@ async def run_pipeline(job: Job, cfg: TemplateConfig) -> None:
         job.set_step("subtitles", "running")
         srt_path = SUBTITLES_DIR / f"tmpl_{job.id}.srt"
         has_subs = await _ex(steps.transcribe_srt, src, srt_path)
-        job.set_step("subtitles", "done" if has_subs else "skipped",
-                     "" if has_subs else "no speech detected")
+        job.set_step(
+            "subtitles",
+            "done" if has_subs else "skipped",
+            "" if has_subs else "no speech detected",
+        )
 
         # 5. Topic extraction
         job.set_step("topic", "running")
@@ -76,8 +81,10 @@ async def run_pipeline(job: Job, cfg: TemplateConfig) -> None:
         logo_path = workdir / "logo.png"
         provider = get_logo_provider(cfg)
         logo_ok = await _ex(
-            provider.generate, topic.get("logo_prompt", ""),
-            topic.get("brand_name", "Studio"), logo_path,
+            provider.generate,
+            topic.get("logo_prompt", ""),
+            topic.get("brand_name", "Studio"),
+            logo_path,
         )
         if logo_ok:
             job.logo_path = str(logo_path)
@@ -85,21 +92,92 @@ async def run_pipeline(job: Job, cfg: TemplateConfig) -> None:
         else:
             job.set_step("logo", "skipped", f"{provider.name}: unavailable")
 
-        # 7. Composite (logo + subtitles + fades)
+        # 6a. Background removal via Slazzer
+        job.set_step("bg_remove", "running")
+        if logo_ok and cfg.slazzer_api_key:
+            transparent = workdir / "logo_transparent.png"
+            bg_ok = await _ex(
+                remove_background_slazzer,
+                logo_path,
+                cfg.slazzer_api_key,
+                transparent,
+            )
+            if bg_ok:
+                logo_path = transparent
+                job.logo_path = str(transparent)
+                job.set_step("bg_remove", "done", "background removed")
+            else:
+                job.set_step("bg_remove", "skipped", "Slazzer unavailable — using original logo")
+        elif logo_ok:
+            job.set_step("bg_remove", "skipped", "SLAZZER_API_KEY not set")
+        else:
+            job.set_step("bg_remove", "skipped", "no logo to process")
+
+        # 6b. Logo clips (intro + outro)
+        job.set_step("logo_clips", "running")
+        intro_path = workdir / "intro.mp4"
+        outro_path = workdir / "outro.mp4"
+        W, H = cfg.target_wh
+        use_bookend = False
+        if logo_ok:
+            dur = cfg.logo_clip_duration
+            ok_i, _ = await _ex(
+                steps.create_logo_clip,
+                logo_path, intro_path, W, H, dur, cfg.logo_clip_bg,
+            )
+            if ok_i:
+                ok_o, _ = await _ex(
+                    steps.create_logo_clip,
+                    logo_path, outro_path, W, H, dur, cfg.logo_clip_bg,
+                )
+                use_bookend = ok_o
+            if use_bookend:
+                job.set_step("logo_clips", "done", f"intro+outro {dur}s each")
+            else:
+                job.set_step("logo_clips", "skipped", "clip render failed — no bookend")
+        else:
+            job.set_step("logo_clips", "skipped", "no logo available")
+
+        # 7. Composite (subtitles + fades on main video — no logo overlay)
         job.set_step("composite", "running")
-        final = workdir / "final.mp4"
+        composited = workdir / "composited.mp4"
         ok, detail = await _ex(
-            steps.composite, enhanced, final, cfg, enhanced_meta,
+            steps.composite,
+            enhanced,
+            composited,
+            cfg,
+            enhanced_meta,
             srt_path if has_subs else None,
-            Path(job.logo_path) if job.logo_path else None,
         )
         if not ok:
             job.set_step("composite", "error", detail)
             raise _FatalStep(f"Compositing failed: {detail}")
-        job.output_path = str(final)
         job.set_step("composite", "done", detail)
 
-        # 8. Quality metrics + final render
+        # 7b. Assemble (intro + composited + outro)
+        job.set_step("assemble", "running")
+        final = workdir / "final.mp4"
+        if use_bookend:
+            has_audio = str(enhanced_meta.get("has_audio", "false")).lower() == "true"
+            ok, detail = await _ex(
+                steps.assemble_bookend,
+                intro_path,
+                composited,
+                outro_path,
+                final,
+                has_audio,
+            )
+            if not ok:
+                job.set_step("assemble", "error", detail)
+                raise _FatalStep(f"Assembly failed: {detail}")
+            job.set_step("assemble", "done", detail)
+        else:
+            shutil.copy2(str(composited), str(final))
+            job.set_step("assemble", "skipped", "no bookend clips — composite is final output")
+
+        job.output_path = str(final)
+
+        # 8. Quality metrics
         job.set_step("metrics", "running")
         after = await _ex(steps.probe_metrics, final)
         job.metrics["after"] = after
@@ -115,7 +193,6 @@ async def run_pipeline(job: Job, cfg: TemplateConfig) -> None:
     except Exception as e:
         job.status = "error"
         job.error = f"Unexpected error: {e}"
-        # Mark whichever step was running as errored.
         for s in job.steps:
             if s.status == "running":
                 s.status = "error"

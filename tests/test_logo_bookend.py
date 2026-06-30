@@ -17,10 +17,11 @@ def test_config_slazzer_key_from_env(monkeypatch):
 
 
 def test_config_slazzer_key_missing(monkeypatch):
-    monkeypatch.delenv("SLAZZER_API_KEY", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "")
     import importlib, template.config as _m
     importlib.reload(_m)
+    # Delete AFTER reload so load_dotenv doesn't re-inject it from .env
+    monkeypatch.delenv("SLAZZER_API_KEY", raising=False)
     cfg = _m.load_config()
     assert cfg.slazzer_api_key is None
 
