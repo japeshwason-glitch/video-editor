@@ -161,7 +161,44 @@ def create_logo_clip(
     return _run_with_fallback(cmd)
 
 
-# ── Step: composite (logo overlay + subtitles burn + fades) ────────────────────
+# ── Step: bookend assembly (intro + main + outro concat) ──────────────────────
+
+def assemble_bookend(
+    intro: Path,
+    main: Path,
+    outro: Path,
+    dst: Path,
+    has_audio: bool,
+) -> tuple[bool, str]:
+    """Concatenate intro + main + outro into the final output.
+
+    All three segments share the same resolution and SAR — guaranteed because
+    create_logo_clip uses the same W×H as the composite pass.
+    Returns (True, backend) on success, (False, stderr_tail) on failure.
+    """
+    if has_audio:
+        fc = "[0:v][0:a][1:v][1:a][2:v][2:a]concat=n=3:v=1:a=1[v][a]"
+        maps = ["-map", "[v]", "-map", "[a]"]
+    else:
+        fc = "[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]"
+        maps = ["-map", "[v]"]
+
+    cmd = [
+        "ffmpeg", "-y", "-hwaccel", "cuda",
+        "-i", str(intro),
+        "-i", str(main),
+        "-i", str(outro),
+        "-filter_complex", fc,
+        *maps,
+        "-c:v", "h264_nvenc", "-preset", "p5",
+        "-c:a", "aac", "-b:a", "192k",
+        "-movflags", "+faststart",
+        str(dst),
+    ]
+    return _run_with_fallback(cmd)
+
+
+# ── Step: composite (subtitles burn + fades — logo overlay removed) ────────────
 def _overlay_xy(position: str, pad: int) -> str:
     return {
         "top-right":    f"W-w-{pad}:{pad}",
@@ -177,53 +214,38 @@ def _escape_sub_path(path: Path) -> str:
     return f"subtitles=filename='{s}'"
 
 
-def build_composite_filter(cfg, enhanced_meta: dict, srt_path: Path | None,
-                           logo_path: Path | None) -> tuple[str, bool]:
-    """Returns (filter_complex, uses_logo)."""
-    W, _H = cfg.target_wh
+def build_composite_filter(cfg, enhanced_meta: dict, srt_path: Path | None) -> str:
+    """Return a filter_complex string for subtitles + fades only.
+
+    Logo overlay removed — logo presence is now expressed via bookend clips.
+    """
     F = cfg.fade_seconds
     dur = float(enhanced_meta.get("duration_secs") or 0.0)
     do_fade = dur > (2 * F + 0.5)
     fade_out_st = max(0.0, dur - F)
-    pad = max(8, int(W * 0.025))
-    logo_w = max(48, int(W * 0.15))
 
     fades = ""
     if do_fade:
         fades = f",fade=t=in:st=0:d={F},fade=t=out:st={fade_out_st:.2f}:d={F}"
 
-    use_logo = bool(logo_path)
-    if use_logo:
-        base = []
-        if srt_path:
-            base.append(_escape_sub_path(srt_path))
-        base.append("setsar=1")
-        base_chain = ",".join(base)
-        pos = _overlay_xy(cfg.logo_position, pad)
-        fc = (
-            f"[0:v]{base_chain}[base];"
-            f"[1:v]scale={logo_w}:-1[lg];"
-            f"[base][lg]overlay={pos}[ov];"
-            f"[ov]null{fades}[v]"
-        )
-        return fc, True
-
-    chain = []
+    chain: list[str] = []
     if srt_path:
         chain.append(_escape_sub_path(srt_path))
     chain.append("setsar=1")
-    fc = f"[0:v]{','.join(chain)}{fades}[v]"
-    return fc, False
+    return f"[0:v]{','.join(chain)}{fades}[v]"
 
 
-def composite(enhanced: Path, dst: Path, cfg, enhanced_meta: dict,
-              srt_path: Path | None, logo_path: Path | None) -> tuple[bool, str]:
-    fc, use_logo = build_composite_filter(cfg, enhanced_meta, srt_path, logo_path)
-
-    cmd = ["ffmpeg", "-y", "-hwaccel", "cuda", "-i", str(enhanced)]
-    if use_logo:
-        cmd += ["-i", str(logo_path)]
-    cmd += [
+def composite(
+    enhanced: Path,
+    dst: Path,
+    cfg,
+    enhanced_meta: dict,
+    srt_path: Path | None,
+) -> tuple[bool, str]:
+    """Burn subtitles and fades into the enhanced video. Logo overlay removed."""
+    fc = build_composite_filter(cfg, enhanced_meta, srt_path)
+    cmd = [
+        "ffmpeg", "-y", "-hwaccel", "cuda", "-i", str(enhanced),
         "-filter_complex", fc,
         "-map", "[v]", "-map", "0:a?",
         "-c:v", "h264_nvenc", "-preset", "p5",
@@ -232,11 +254,7 @@ def composite(enhanced: Path, dst: Path, cfg, enhanced_meta: dict,
         str(dst),
     ]
     ok, info = _run_with_fallback(cmd)
-    bits = []
-    if logo_path:
-        bits.append("logo")
-    if srt_path:
-        bits.append("subtitles")
+    bits = ["subtitles"] if srt_path else []
     bits.append("fades")
     detail = "+".join(bits)
     return ok, (f"{detail} ({info})" if ok else info)
