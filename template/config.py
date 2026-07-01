@@ -2,7 +2,7 @@
 
 All secrets and tunables come from the environment (optionally a gitignored .env).
 Nothing here is required for the app to import — missing keys degrade gracefully
-(see providers/topic.py and providers/logo.py).
+(see providers/topic.py).
 """
 import os
 from dataclasses import dataclass
@@ -20,8 +20,6 @@ except Exception:
 class TemplateConfig:
     openai_api_key: str | None
     openai_text_model: str
-    logo_provider: str           # "pollinations" | "openai" | "deepai" | "none"
-    deepai_api_key: str | None
     target_res: str              # e.g. "1920x1080"
     fade_seconds: float
     logo_position: str           # top-right | top-left | bottom-right | bottom-left — corner the reveal shrinks into
@@ -40,8 +38,6 @@ def load_config() -> TemplateConfig:
     return TemplateConfig(
         openai_api_key=(os.getenv("OPENAI_API_KEY") or "").strip() or None,
         openai_text_model=os.getenv("OPENAI_TEXT_MODEL", "gpt-4o-mini"),
-        logo_provider=os.getenv("LOGO_PROVIDER", "pollinations").strip().lower(),
-        deepai_api_key=(os.getenv("DEEPAI_API_KEY") or "").strip() or None,
         target_res=os.getenv("TEMPLATE_TARGET_RES", "1920x1080"),
         fade_seconds=float(os.getenv("TEMPLATE_FADE_SECONDS", "1.0")),
         logo_position=os.getenv("TEMPLATE_LOGO_POSITION", "top-right").strip().lower(),
