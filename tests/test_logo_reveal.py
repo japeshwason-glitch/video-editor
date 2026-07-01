@@ -48,6 +48,7 @@ def test_job_has_logo_reveal_step():
     assert "logo_reveal" in keys
     assert "logo_clips" not in keys
     assert "assemble" not in keys
+    assert "logo" not in keys
 
 
 def test_job_set_step_logo_reveal():
@@ -55,6 +56,27 @@ def test_job_set_step_logo_reveal():
     job = Job(id="test", source_path="/tmp/x.mp4", source_name="x.mp4")
     job.set_step("logo_reveal", "done", "at 5.0s (keyword)")
     assert job.step("logo_reveal").status == "done"
+
+
+def test_to_public_dict_has_no_brand_name_key():
+    from template.jobs import Job
+    job = Job(id="test", source_path="/tmp/x.mp4", source_name="x.mp4")
+    job.topic = {"topic": "T", "summary": "S", "keywords": ["a"]}
+    assert "brand_name" not in job.to_public_dict()
+
+
+def test_store_create_sets_logo_path():
+    from template.jobs import JobStore
+    store = JobStore()
+    job = store.create(source_path="/tmp/x.mp4", source_name="x.mp4", logo_path="/tmp/logo.png")
+    assert job.logo_path == "/tmp/logo.png"
+
+
+def test_store_create_defaults_logo_path_to_none():
+    from template.jobs import JobStore
+    store = JobStore()
+    job = store.create(source_path="/tmp/x.mp4", source_name="x.mp4")
+    assert job.logo_path is None
 
 
 # ── Task 5: render_logo_reveal_clip ──────────────────────────────────────────

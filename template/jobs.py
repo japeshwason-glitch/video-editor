@@ -15,9 +15,8 @@ STEP_DEFS: list[tuple[str, str]] = [
     ("denoise",     "Reducing noise"),
     ("subtitles",   "Generating subtitles"),
     ("topic",       "Extracting topic (AI)"),
-    ("logo",        "Generating brand logo"),
     ("composite",   "Compositing subtitles & fades"),
-    ("logo_reveal", "Timing brand logo to keyword mention"),
+    ("logo_reveal", "Adding logo reveal"),
     ("metrics",     "Quality metrics & final render"),
 ]
 
@@ -79,7 +78,6 @@ class Job:
             "topic":         self.topic.get("topic"),
             "summary":       self.topic.get("summary"),
             "keywords":      self.topic.get("keywords", []),
-            "brand_name":    self.topic.get("brand_name"),
             "metrics":       self.metrics,
             "logo_available": logo_available,
             "download_ready": download_ready,
@@ -92,8 +90,9 @@ class JobStore:
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
 
-    def create(self, source_path: str, source_name: str) -> Job:
-        job = Job(id=str(uuid.uuid4()), source_path=source_path, source_name=source_name)
+    def create(self, source_path: str, source_name: str, logo_path: str | None = None) -> Job:
+        job = Job(id=str(uuid.uuid4()), source_path=source_path, source_name=source_name,
+                   logo_path=logo_path)
         with self._lock:
             self._jobs[job.id] = job
         return job
