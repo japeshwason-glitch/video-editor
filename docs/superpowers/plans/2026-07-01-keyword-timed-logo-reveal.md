@@ -836,7 +836,7 @@ git commit -m "feat(steps): replace create_logo_clip with render_logo_reveal_cli
 ## Task 6: `apply_logo_reveal` (replaces `assemble_bookend`)
 
 **Files:**
-- Modify: `template/steps.py:164-198` (the `assemble_bookend` function and its section header)
+- Modify: `template/steps.py:164-208` (the `assemble_bookend` function, its section header, and the now-redundant `_overlay_xy` helper — dead code since the old always-on watermark overlay was removed from `composite`; confirmed via `grep -rn "_overlay_xy"` that its only match is its own definition. It duplicates the same corner-mapping job as this task's new `_reveal_corner_xy`, so removing it avoids two near-identical helpers in the same file.)
 - Modify: `tests/test_logo_reveal.py` (replace the `assemble_bookend` test section, originally lines 257-306)
 
 **Interfaces:**
@@ -968,9 +968,11 @@ def test_apply_logo_reveal_returns_false_on_ffmpeg_failure(tmp_path):
 Run: `python3 -m pytest tests/test_logo_reveal.py -k "apply_logo_reveal" -v`
 Expected: FAIL — `AttributeError: module 'template.steps' has no attribute 'apply_logo_reveal'`.
 
-- [ ] **Step 3: Replace `assemble_bookend` with `apply_logo_reveal` in `template/steps.py`**
+- [ ] **Step 3: Replace `assemble_bookend` (and the now-redundant `_overlay_xy`) with `apply_logo_reveal` in `template/steps.py`**
 
-Replace lines 164-198:
+Replace lines 164-208 — this spans `assemble_bookend` through the end of the
+dead-code `_overlay_xy` helper (the blank line and `def _escape_sub_path` that
+follow at line 209+ are untouched):
 ```python
 # ── Step: bookend assembly (intro + main + outro concat) ──────────────────────
 
@@ -1007,6 +1009,16 @@ def assemble_bookend(
         str(dst),
     ]
     return _run_with_fallback(cmd)
+
+
+# ── Step: composite (subtitles burn + fades — logo overlay removed) ────────────
+def _overlay_xy(position: str, pad: int) -> str:
+    return {
+        "top-right":    f"W-w-{pad}:{pad}",
+        "top-left":     f"{pad}:{pad}",
+        "bottom-right": f"W-w-{pad}:H-h-{pad}",
+        "bottom-left":  f"{pad}:H-h-{pad}",
+    }.get(position, f"W-w-{pad}:{pad}")
 ```
 with:
 ```python
@@ -1039,7 +1051,13 @@ def apply_logo_reveal(
         str(dst),
     ]
     return _run_with_fallback(cmd)
+
+
+# ── Step: composite (subtitles burn + fades — logo overlay removed) ────────────
 ```
+(The re-added `# ── Step: composite ... ──` comment restores the section header that
+`_escape_sub_path` — untouched, at the old line 211 — sits under; only the
+`_overlay_xy` function body underneath it is gone.)
 
 - [ ] **Step 4: Run tests to verify they pass**
 
