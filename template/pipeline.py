@@ -1,9 +1,9 @@
-"""Async orchestrator: runs the 10 template steps for a Job, updating its state.
+"""Async orchestrator: runs the 9 template steps for a Job, updating its state.
 
 Blocking work (FFmpeg, Whisper, provider HTTP) runs in the default executor so the
 event loop stays responsive. Non-critical steps (subtitles, topic, logo,
-logo_clips) degrade to 'skipped' on failure; only enhance, composite, and assemble
-are fatal.
+logo_reveal) degrade to 'skipped' on failure; only enhance and composite are
+fatal.
 """
 import asyncio
 import functools
@@ -58,11 +58,12 @@ async def run_pipeline(job: Job, cfg: TemplateConfig) -> None:
         job.set_step("denoise", "done", "hqdn3d applied in enhance pass")
 
         enhanced_meta = await _ex(steps.probe_metrics, enhanced)
+        video_duration = float(enhanced_meta.get("duration_secs") or 0.0)
 
-        # 4. Subtitles (transcribe → SRT)
+        # 4. Subtitles (transcribe → SRT), keeping segments for the reveal step
         job.set_step("subtitles", "running")
         srt_path = SUBTITLES_DIR / f"tmpl_{job.id}.srt"
-        has_subs = await _ex(steps.transcribe_srt, src, srt_path)
+        has_subs, segments = await _ex(steps.transcribe_srt, src, srt_path)
         job.set_step(
             "subtitles",
             "done" if has_subs else "skipped",
@@ -92,31 +93,6 @@ async def run_pipeline(job: Job, cfg: TemplateConfig) -> None:
         else:
             job.set_step("logo", "skipped", f"{provider.name}: unavailable")
 
-        # 6a. Logo clips (intro + outro)
-        job.set_step("logo_clips", "running")
-        intro_path = workdir / "intro.mp4"
-        outro_path = workdir / "outro.mp4"
-        W, H = cfg.target_wh
-        use_bookend = False
-        if logo_ok:
-            dur = cfg.logo_clip_duration
-            ok_i, _ = await _ex(
-                steps.create_logo_clip,
-                logo_path, intro_path, W, H, dur, cfg.logo_clip_bg,
-            )
-            if ok_i:
-                ok_o, _ = await _ex(
-                    steps.create_logo_clip,
-                    logo_path, outro_path, W, H, dur, cfg.logo_clip_bg,
-                )
-                use_bookend = ok_o
-            if use_bookend:
-                job.set_step("logo_clips", "done", f"intro+outro {dur}s each")
-            else:
-                job.set_step("logo_clips", "skipped", "clip render failed — no bookend")
-        else:
-            job.set_step("logo_clips", "skipped", "no logo available")
-
         # 7. Composite (subtitles + fades on main video — no logo overlay)
         job.set_step("composite", "running")
         composited = workdir / "composited.mp4"
@@ -133,30 +109,44 @@ async def run_pipeline(job: Job, cfg: TemplateConfig) -> None:
             raise _FatalStep(f"Compositing failed: {detail}")
         job.set_step("composite", "done", detail)
 
-        # 7b. Assemble (intro + composited + outro)
-        job.set_step("assemble", "running")
+        # 8. Logo reveal (timed to the keyword mention, or the video's midpoint)
+        job.set_step("logo_reveal", "running")
         final = workdir / "final.mp4"
-        if use_bookend:
-            has_audio = str(enhanced_meta.get("has_audio", "false")).lower() == "true"
-            ok, detail = await _ex(
-                steps.assemble_bookend,
-                intro_path,
-                composited,
-                outro_path,
-                final,
-                has_audio,
+        W, H = cfg.target_wh
+        reveal_done = False
+        if logo_ok:
+            reveal_ts, matched = steps.find_reveal_timestamp(
+                topic.get("keywords", []), segments, video_duration, cfg.logo_reveal_duration,
             )
-            if not ok:
-                job.set_step("assemble", "error", detail)
-                raise _FatalStep(f"Assembly failed: {detail}")
-            job.set_step("assemble", "done", detail)
+            reveal_clip = workdir / "reveal_clip.mov"
+            clip_ok, clip_detail = await _ex(
+                steps.render_logo_reveal_clip,
+                logo_path, reveal_clip, W, H, cfg.logo_reveal_duration, cfg.logo_position,
+            )
+            if clip_ok:
+                reveal_done, detail = await _ex(
+                    steps.apply_logo_reveal, composited, reveal_clip, final, reveal_ts,
+                )
+                if not reveal_done:
+                    log.warning("Logo reveal overlay failed: %s", detail)
+            else:
+                detail = clip_detail
+                log.warning("Logo reveal clip render failed: %s", detail)
+
+            if reveal_done:
+                basis = "keyword" if matched else "midpoint fallback"
+                job.set_step("logo_reveal", "done", f"at {reveal_ts:.1f}s ({basis})")
+            else:
+                job.set_step("logo_reveal", "skipped", f"reveal render failed — {detail}")
         else:
+            job.set_step("logo_reveal", "skipped", "no logo available")
+
+        if not reveal_done:
             shutil.copy2(str(composited), str(final))
-            job.set_step("assemble", "skipped", "no bookend clips — composite is final output")
 
         job.output_path = str(final)
 
-        # 8. Quality metrics
+        # 9. Quality metrics
         job.set_step("metrics", "running")
         after = await _ex(steps.probe_metrics, final)
         job.metrics["after"] = after
