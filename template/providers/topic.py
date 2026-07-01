@@ -5,7 +5,7 @@ the call fails, a local frequency-based keyword extractor produces a usable resu
 so the pipeline always completes.
 
 Return shape (always these keys):
-    {topic, summary, keywords: list[str], brand_name, logo_prompt}
+    {topic, summary, keywords: list[str]}
 """
 import json
 import logging
@@ -35,27 +35,15 @@ def _fallback_topic(transcript: str) -> dict:
     if not common:
         return {
             "topic": "General Video",
-            "summary": "No speech detected; using a generic brand theme.",
+            "summary": "No speech detected; using a generic theme.",
             "keywords": [],
-            "brand_name": "Studio",
-            "logo_prompt": (
-                "A modern minimalist logo for a generic media studio. "
-                "Flat vector, clean geometry, professional, high contrast, on white background."
-            ),
         }
 
     topic = " ".join(w.capitalize() for w in common[:3])
-    brand = common[0].capitalize() + (common[1].capitalize() if len(common) > 1 else "")
     return {
         "topic": topic,
         "summary": f"Auto-derived theme from transcript keywords: {', '.join(common)}.",
         "keywords": common,
-        "brand_name": brand,
-        "logo_prompt": (
-            f"A modern minimalist logo for a brand about {topic}. "
-            f"Keywords: {', '.join(common)}. Flat vector, clean geometry, professional, "
-            f"high contrast, suitable as a small video watermark, on a transparent or white background."
-        ),
     }
 
 
@@ -74,9 +62,7 @@ def _openai_topic(transcript: str, cfg) -> dict:
                 "content": (
                     "You analyze a video transcript and return ONLY a JSON object with keys: "
                     "topic (short string), summary (1-2 sentences), keywords (array of up to 5 "
-                    "lowercase strings), brand_name (a short brandable name fitting the topic), "
-                    "logo_prompt (a detailed image-generation prompt for a clean minimalist logo "
-                    "for that brand, suitable as a small video watermark)."
+                    "lowercase strings)."
                 ),
             },
             {
@@ -88,12 +74,9 @@ def _openai_topic(transcript: str, cfg) -> dict:
     data = json.loads(resp.choices[0].message.content)
     # Normalize / guarantee keys.
     return {
-        "topic":       str(data.get("topic", "")).strip() or "General Video",
-        "summary":     str(data.get("summary", "")).strip(),
-        "keywords":    [str(k).strip() for k in data.get("keywords", []) if str(k).strip()][:5],
-        "brand_name":  str(data.get("brand_name", "")).strip() or "Studio",
-        "logo_prompt": str(data.get("logo_prompt", "")).strip()
-                       or f"A clean minimalist logo for {data.get('brand_name', 'a brand')}.",
+        "topic":    str(data.get("topic", "")).strip() or "General Video",
+        "summary":  str(data.get("summary", "")).strip(),
+        "keywords": [str(k).strip() for k in data.get("keywords", []) if str(k).strip()][:5],
     }
 
 
