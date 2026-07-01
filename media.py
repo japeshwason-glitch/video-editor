@@ -34,6 +34,8 @@ _AUDIO_MIME = {
 # ── faster-whisper singleton ──────────────────────────────────────────────────
 _whisper_model = None
 _whisper_loaded = False
+_cpu_model = None
+_cpu_model_loaded = False
 
 
 def get_whisper_model():
@@ -57,6 +59,22 @@ def get_whisper_model():
             log.error("Failed to load faster-whisper: %s", e2)
             _whisper_model = None
     return _whisper_model
+
+
+def _get_cpu_model():
+    """Lazily load a CPU-only Whisper model for use as a CUDA failure fallback."""
+    global _cpu_model, _cpu_model_loaded
+    if _cpu_model_loaded:
+        return _cpu_model
+    _cpu_model_loaded = True
+    try:
+        from faster_whisper import WhisperModel
+        _cpu_model = WhisperModel("medium", device="cpu", compute_type="float32")
+        log.info("faster-whisper: cpu / float32 (fallback loaded)")
+    except Exception as e:
+        log.error("Failed to load CPU fallback whisper model: %s", e)
+        _cpu_model = None
+    return _cpu_model
 
 
 # ── FFprobe ───────────────────────────────────────────────────────────────────
@@ -182,20 +200,36 @@ def segments_to_srt(segments: list) -> str:
     return "\n".join(blocks)
 
 
+_TRANSCRIBE_KWARGS = dict(beam_size=5, vad_filter=True, condition_on_previous_text=False)
+
+
 def transcribe_segments(path: Path) -> tuple[list, object | None]:
     """Run Whisper synchronously and return (segments, info). ([], None) on failure
-    or when no model is available. Safe to call from a worker thread."""
+    or when no model is available. Safe to call from a worker thread.
+
+    Automatically falls back to CPU if the CUDA model raises a runtime error
+    (e.g. PTX version mismatch between ctranslate2 and the installed CUDA driver)."""
     model = get_whisper_model()
     if model is None:
         return [], None
     try:
-        segs, info = model.transcribe(
-            str(path),
-            beam_size=5,
-            vad_filter=True,
-            condition_on_previous_text=False,
-        )
+        segs, info = model.transcribe(str(path), **_TRANSCRIBE_KWARGS)
         return list(segs), info
+    except RuntimeError as e:
+        err = str(e).lower()
+        if any(kw in err for kw in ("cuda", "ptx", "gpu", "nvidiasmi")):
+            log.warning("CUDA transcription failed (%s), retrying on CPU: %s", path.name, e)
+            cpu = _get_cpu_model()
+            if cpu is None:
+                return [], None
+            try:
+                segs, info = cpu.transcribe(str(path), **_TRANSCRIBE_KWARGS)
+                return list(segs), info
+            except Exception as e2:
+                log.error("CPU fallback transcription also failed for %s: %s", path.name, e2, exc_info=True)
+                return [], None
+        log.error("Transcription failed for %s: %s", path, e, exc_info=True)
+        return [], None
     except Exception as e:
         log.error("Transcription failed for %s: %s", path, e, exc_info=True)
         return [], None

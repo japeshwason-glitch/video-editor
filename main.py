@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from media import (
     AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS, _AUDIO_MIME,
     ffprobe_audio, ffprobe_image, ffprobe_video,
-    get_whisper_model, segments_to_srt,
+    get_whisper_model, segments_to_srt, transcribe_segments,
 )
 
 logging.basicConfig(
@@ -32,7 +32,7 @@ log = logging.getLogger(__name__)
 UPLOADS_DIR   = Path("uploads")
 OUTPUTS_DIR   = Path("outputs")
 SUBTITLES_DIR = Path("subtitles")
-LLAMA_URL = "http://localhost:8069/v1/chat/completions"
+LLAMA_URL = "http://localhost:8080/v1/chat/completions"
 
 UPLOADS_DIR.mkdir(exist_ok=True)
 OUTPUTS_DIR.mkdir(exist_ok=True)
@@ -227,34 +227,18 @@ def _new_session() -> tuple[str, dict]:
 
 # ── Transcription via faster-whisper ─────────────────────────────────────────
 async def transcribe_file(file_id: str, path: Path, session: dict, entry: dict) -> None:
-    if whisper_model is None:
-        log.warning("Whisper model unavailable — skipping %s", file_id)
-        entry["srt_path"] = None
-        refresh_system_prompt(session)
-        return
-
     log.info("Transcription started: %s (%s)", file_id, path.name)
     try:
         loop = asyncio.get_running_loop()
-
-        def _run():
-            segs, info = whisper_model.transcribe(
-                str(path),
-                beam_size=5,
-                vad_filter=True,
-                condition_on_previous_text=False,
-            )
-            return list(segs), info  # consume generator in thread
-
-        segments, info = await loop.run_in_executor(None, _run)
-        log.info("Decoded: %s — lang=%s, %d segments", file_id, info.language, len(segments))
+        segments, info = await loop.run_in_executor(None, transcribe_segments, path)
 
         if not segments:
-            log.info("No speech in %s", file_id)
+            log.info("No speech detected in %s", file_id)
             entry["srt_path"] = None
             refresh_system_prompt(session)
             return
 
+        log.info("Decoded: %s — lang=%s, %d segments", file_id, info.language, len(segments))
         srt_content = segments_to_srt(segments)
         srt_path    = SUBTITLES_DIR / f"{file_id}.srt"
         srt_path.write_text(srt_content, encoding="utf-8")

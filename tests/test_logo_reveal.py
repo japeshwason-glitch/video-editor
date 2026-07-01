@@ -232,6 +232,39 @@ def test_render_logo_reveal_clip_filter_contains_shrink_and_fade(tmp_path):
     assert "yuva420p" in fc
 
 
+def test_render_logo_reveal_clip_lavfi_background_forces_alpha_format(tmp_path):
+    """The lavfi color source must negotiate an alpha-capable pix_fmt itself —
+    otherwise libavfilter picks a non-alpha format (e.g. yuv420p) for the
+    decoded frames and the requested `@0.0` (transparent) alpha is discarded
+    before the later `format=yuva420p` filter_complex step ever sees it,
+    leaving the background opaque black instead of transparent.
+    """
+    from template import steps
+
+    logo = tmp_path / "logo.png"
+    logo.write_bytes(b"x")
+    out = tmp_path / "clip.mov"
+    captured = {}
+
+    def fake_run(cmd):
+        captured["cmd"] = cmd
+        return True, ""
+
+    with patch.object(steps, "_run", side_effect=fake_run):
+        steps.render_logo_reveal_clip(logo, out, 1920, 1080, duration=4.0)
+
+    cmd = captured["cmd"]
+    f_idx = cmd.index("-f")
+    assert cmd[f_idx + 1] == "lavfi"
+    assert cmd[f_idx + 2] == "-i"
+    lavfi_input = cmd[f_idx + 3]
+    assert lavfi_input.startswith("color=c=black@0.0")
+    assert lavfi_input.endswith(",format=yuva420p"), (
+        "alpha format must be forced inside the lavfi graph itself, not only "
+        "in the later filter_complex, or the @0.0 alpha gets discarded"
+    )
+
+
 def test_render_logo_reveal_clip_returns_false_on_ffmpeg_failure(tmp_path):
     from template import steps
 

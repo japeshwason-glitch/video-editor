@@ -235,7 +235,7 @@ def render_logo_reveal_clip(
 
     cmd = [
         "ffmpeg", "-y",
-        "-f", "lavfi", "-i", f"color=c=black@0.0:size={W}x{H}:rate=25:d={duration}",
+        "-f", "lavfi", "-i", f"color=c=black@0.0:size={W}x{H}:rate=25:d={duration},format=yuva420p",
         "-loop", "1", "-i", str(logo_path),
         "-filter_complex", fc,
         "-map", "[v]",
