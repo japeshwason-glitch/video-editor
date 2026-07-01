@@ -246,17 +246,16 @@ def test_render_logo_reveal_clip_returns_false_on_ffmpeg_failure(tmp_path):
     assert "ffmpeg error" in info
 
 
-# ── Task 5: assemble_bookend + composite refactor ─────────────────────────────
+# ── Task 6: apply_logo_reveal ──────────────────────────────────────────────────
 
-def test_assemble_bookend_with_audio_uses_audio_concat(tmp_path):
+def test_apply_logo_reveal_command_structure(tmp_path):
     from template import steps
 
-    intro = tmp_path / "intro.mp4"
-    main  = tmp_path / "main.mp4"
-    outro = tmp_path / "outro.mp4"
-    dst   = tmp_path / "final.mp4"
-    for p in (intro, main, outro):
-        p.write_bytes(b"x")
+    composited = tmp_path / "composited.mp4"
+    composited.write_bytes(b"x")
+    reveal_clip = tmp_path / "reveal_clip.mov"
+    reveal_clip.write_bytes(b"x")
+    out = tmp_path / "final.mp4"
 
     captured = {}
 
@@ -265,23 +264,26 @@ def test_assemble_bookend_with_audio_uses_audio_concat(tmp_path):
         return True, "gpu"
 
     with patch.object(steps, "_run_with_fallback", side_effect=fake_run):
-        ok, _ = steps.assemble_bookend(intro, main, outro, dst, has_audio=True)
+        ok, info = steps.apply_logo_reveal(composited, reveal_clip, out, reveal_ts=12.5)
 
     assert ok is True
-    fc = captured["cmd"][captured["cmd"].index("-filter_complex") + 1]
-    assert "concat=n=3:v=1:a=1" in fc
-    assert "[v][a]" in fc
+    cmd = captured["cmd"]
+    assert cmd[0] == "ffmpeg"
+    assert "-itsoffset" in cmd
+    assert cmd[cmd.index("-itsoffset") + 1] == "12.500"
+    assert str(composited) in cmd
+    assert str(reveal_clip) in cmd
+    assert str(out) == cmd[-1]
 
 
-def test_assemble_bookend_without_audio_skips_audio(tmp_path):
+def test_apply_logo_reveal_filter_has_eof_pass(tmp_path):
     from template import steps
 
-    intro = tmp_path / "intro.mp4"
-    main  = tmp_path / "main.mp4"
-    outro = tmp_path / "outro.mp4"
-    dst   = tmp_path / "final.mp4"
-    for p in (intro, main, outro):
-        p.write_bytes(b"x")
+    composited = tmp_path / "composited.mp4"
+    composited.write_bytes(b"x")
+    reveal_clip = tmp_path / "reveal_clip.mov"
+    reveal_clip.write_bytes(b"x")
+    out = tmp_path / "final.mp4"
 
     captured = {}
 
@@ -290,12 +292,25 @@ def test_assemble_bookend_without_audio_skips_audio(tmp_path):
         return True, "cpu"
 
     with patch.object(steps, "_run_with_fallback", side_effect=fake_run):
-        ok, _ = steps.assemble_bookend(intro, main, outro, dst, has_audio=False)
+        steps.apply_logo_reveal(composited, reveal_clip, out, reveal_ts=0.0)
 
-    assert ok is True
     fc = captured["cmd"][captured["cmd"].index("-filter_complex") + 1]
-    assert "concat=n=3:v=1:a=0" in fc
-    assert "[a]" not in fc
+    assert "overlay" in fc
+    assert "eof_action=pass" in fc
+
+
+def test_apply_logo_reveal_returns_false_on_ffmpeg_failure(tmp_path):
+    from template import steps
+
+    composited = tmp_path / "composited.mp4"
+    reveal_clip = tmp_path / "reveal_clip.mov"
+    out = tmp_path / "final.mp4"
+
+    with patch.object(steps, "_run_with_fallback", return_value=(False, "ffmpeg error")):
+        ok, info = steps.apply_logo_reveal(composited, reveal_clip, out, reveal_ts=1.0)
+
+    assert ok is False
+    assert "ffmpeg error" in info
 
 
 def test_composite_filter_has_no_logo_overlay():

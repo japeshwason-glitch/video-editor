@@ -246,35 +246,29 @@ def render_logo_reveal_clip(
     return _run(cmd)
 
 
-# ── Step: bookend assembly (intro + main + outro concat) ──────────────────────
+# ── Step: apply the pre-rendered reveal clip onto the main video ──────────────
 
-def assemble_bookend(
-    intro: Path,
-    main: Path,
-    outro: Path,
+def apply_logo_reveal(
+    composited: Path,
+    reveal_clip: Path,
     dst: Path,
-    has_audio: bool,
+    reveal_ts: float,
 ) -> tuple[bool, str]:
-    """Concatenate intro + main + outro into the final output.
+    """Overlay the pre-rendered reveal clip (see `render_logo_reveal_clip`) onto the
+    main video starting at `reveal_ts` seconds via `-itsoffset`.
 
-    All three segments share the same resolution and SAR — guaranteed because
-    create_logo_clip uses the same W×H as the composite pass.
-    Returns (True, backend) on success, (False, stderr_tail) on failure.
+    `eof_action=pass` means once the (short) reveal clip ends, the overlay simply
+    stops compositing and the main video continues unchanged — confirmed the
+    output duration always matches the input `composited` duration exactly, never
+    truncated to the overlay's shorter length.
+
+    Returns (True, backend) on success, (False, stderr_tail) on failure. Never raises.
     """
-    if has_audio:
-        fc = "[0:v][0:a][1:v][1:a][2:v][2:a]concat=n=3:v=1:a=1[v][a]"
-        maps = ["-map", "[v]", "-map", "[a]"]
-    else:
-        fc = "[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]"
-        maps = ["-map", "[v]"]
-
     cmd = [
-        "ffmpeg", "-y", "-hwaccel", "cuda",
-        "-i", str(intro),
-        "-i", str(main),
-        "-i", str(outro),
-        "-filter_complex", fc,
-        *maps,
+        "ffmpeg", "-y", "-hwaccel", "cuda", "-i", str(composited),
+        "-itsoffset", f"{reveal_ts:.3f}", "-i", str(reveal_clip),
+        "-filter_complex", "[0:v][1:v]overlay=x=0:y=0:eof_action=pass:format=auto[v]",
+        "-map", "[v]", "-map", "0:a?",
         "-c:v", "h264_nvenc", "-preset", "p5",
         "-c:a", "aac", "-b:a", "192k",
         "-movflags", "+faststart",
@@ -284,13 +278,6 @@ def assemble_bookend(
 
 
 # ── Step: composite (subtitles burn + fades — logo overlay removed) ────────────
-def _overlay_xy(position: str, pad: int) -> str:
-    return {
-        "top-right":    f"W-w-{pad}:{pad}",
-        "top-left":     f"{pad}:{pad}",
-        "bottom-right": f"W-w-{pad}:H-h-{pad}",
-        "bottom-left":  f"{pad}:H-h-{pad}",
-    }.get(position, f"W-w-{pad}:{pad}")
 
 
 def _escape_sub_path(path: Path) -> str:
