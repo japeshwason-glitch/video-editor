@@ -71,44 +71,77 @@ This function never raises and always returns a valid float timestamp — there 
 "no reveal" case once a logo image exists, only "keyword-matched" vs "midpoint
 fallback" (surfaced in the step's `detail` string for visibility in the UI).
 
-### 2. Rendering the reveal (`template/steps.py::apply_logo_reveal`)
+### 2. Rendering the reveal — two stages, empirically validated
 
-New function, same shape as the existing `create_logo_clip` / `assemble_bookend`:
+Initial design assumed a single ffmpeg pass applying the animated overlay directly
+onto the (potentially long) main video. Empirical testing during plan-writing found
+this genuinely too slow to ship: the per-frame `scale` animation (`eval=frame`) is
+evaluated for *every frame of the whole video*, even though `overlay`'s `enable`
+window only displays it for 4 seconds — a test render was still running after 90+
+seconds on a 5-second source clip. The design is revised to two stages instead:
+
+**Stage A — `template/steps.py::render_logo_reveal_clip`**, renders the animated
+pop-and-shrink effect as its own short clip with an alpha channel (`qtrle` codec,
+lossless and alpha-capable), completely independent of the main video:
 
 ```python
-def apply_logo_reveal(
-    src: Path,          # composited.mp4
+def render_logo_reveal_clip(
     logo_path: Path,
-    dst: Path,           # final.mp4
+    out_path: Path,
     W: int, H: int,
-    reveal_ts: float,
-    duration: float,     # total effect duration, default 4.0s
-    corner: str,          # reuses cfg.logo_position: top-right | top-left | bottom-right | bottom-left
+    duration: float = 4.0,   # total effect duration
+    corner: str = "top-right",  # reuses cfg.logo_position
 ) -> tuple[bool, str]:
 ```
 
-Single ffmpeg pass: the main video is input 0, the looped logo image is input 1. One
-`overlay` filter with `enable='between(t,{reveal_ts},{reveal_ts+duration})'` and
-time-varying `x`/`y` expressions (relative to `t - reveal_ts`) drives the animation
-in five phases inside that window:
+Because this clip is only `duration` seconds long, the expensive per-frame scale
+animation runs for 4 seconds of frames, not the whole video — confirmed **0.7s real
+time even at 1920x1080**. Five phases inside that clip's own 0–duration timeline:
 
 | Phase | Time offset | Effect |
 |---|---|---|
-| Pop-in | 0.0–0.4s | scales up from 0, centered |
-| Hold center | 0.4–1.1s | full size, centered — the "reveal" beat |
-| Shrink + move | 1.1–1.6s | animates from centered/large to the configured corner, small |
-| Corner hold | 1.6–3.6s | sits as a small watermark |
-| Fade out | 3.6–4.0s | opacity to 0 |
+| Pop-in | 0.0–0.4s | alpha fades in, held at full center size (not a scale-from-zero — simpler and confirmed to read as a clean "pop," see below) |
+| Hold center | 0.4–1.1s | full size, centered, fully opaque — the "reveal" beat |
+| Shrink + move | 1.1–1.6s | scale + position continuously interpolate from centered/large to the configured corner/small, via ffmpeg's `scale=eval=frame` and `overlay`'s per-frame `x`/`y` expressions |
+| Corner hold | 1.6–(duration-0.4)s | sits as a small watermark, fully opaque |
+| Fade out | (duration-0.4)–duration s | alpha fades to 0, held at corner size/position |
 
-Exact ffmpeg expression syntax (scale-filter `eval=frame` timing vs. discrete overlay
-steps) is an implementation detail to be tuned empirically against this ffmpeg build,
-the same way `create_logo_clip`'s filter graph was already hand-verified — the
-contract that matters for the rest of the pipeline is the function signature and its
-`(bool, str)` never-raises return.
+The pop-in/fade-out phases use `fade=alpha=1` on the logo's own branch (behind a
+`format=yuva420p` conversion) rather than animating scale during those phases —
+confirmed via direct pixel sampling that this fades only the logo, not the
+underlying frame, and reads as a clean appear/disappear. The shrink phase's
+continuous scale+position interpolation was independently confirmed via pixel
+bounding-box sampling across 5 timestamps in a rendered test clip: size and position
+change smoothly and land exactly at the configured corner.
 
-`degrade gracefully`: on any ffmpeg failure, returns `(False, stderr_tail)` and
-`run_pipeline` copies `composited.mp4` → `final.mp4` unchanged (same pattern used
-today when bookend clips fail to render).
+**Stage B — `template/steps.py::apply_logo_reveal`**, overlays that pre-rendered
+clip onto the main video at a time offset:
+
+```python
+def apply_logo_reveal(
+    composited: Path,     # composited.mp4
+    reveal_clip: Path,    # output of render_logo_reveal_clip
+    dst: Path,             # final.mp4
+    reveal_ts: float,
+) -> tuple[bool, str]:
+```
+
+Uses ffmpeg's `-itsoffset {reveal_ts}` on the reveal-clip input (shifts its
+timestamps so frame 0 of the clip lands at `reveal_ts` in the shared timeline) plus
+`overlay=eof_action=pass` (once the short reveal clip ends, the overlay simply stops
+compositing and the main video continues unchanged, rather than truncating the
+output to the overlay's shorter length — this was the specific behavior confirmed
+empirically: output duration exactly matched input duration in a real test). This
+stage has no animated expressions at all — just a static `x=0:y=0` overlay — so it's
+fast regardless of main-video length: confirmed **~1.5s** for a real composited.mp4.
+
+Both functions never raise, matching every other function in `template/steps.py`:
+`render_logo_reveal_clip` returns `(True, "")` / `(False, stderr_tail)`;
+`apply_logo_reveal` returns `(True, backend)` / `(False, stderr_tail)`.
+
+`degrade gracefully`: if either stage fails, `run_pipeline` copies
+`composited.mp4` → `final.mp4` unchanged (same pattern used today when bookend
+clips fail to render).
 
 ### 3. Config changes (`template/config.py`)
 
@@ -159,10 +192,14 @@ added):
 - Unit tests for the keyword-matching function: exact match, case-insensitivity,
   whole-word boundary (e.g. "cat" shouldn't match "category"), multiple keywords with
   rank priority, no-match → midpoint fallback, timestamp clamping near video end.
-- Unit tests for `apply_logo_reveal`, mocking `_run_with_fallback` like the existing
-  `create_logo_clip` tests — assert the filter_complex string contains the expected
-  `overlay`/`enable`/scale pieces and that failure returns `(False, ...)` without
-  raising.
+- Unit tests for `render_logo_reveal_clip` (mocking `_run`, since it has no GPU/CPU
+  choice to make) — assert the filter_complex contains the expected
+  `overlay`/`scale`/`fade`/`eval=frame` pieces and that failure returns
+  `(False, ...)` without raising.
+- Unit tests for `apply_logo_reveal` (mocking `_run_with_fallback` like the existing
+  `assemble_bookend` tests) — assert `-itsoffset` is set correctly and the filter
+  contains `overlay`/`eof_action=pass`, and that failure returns `(False, ...)`
+  without raising.
 - Remove/replace the now-obsolete `create_logo_clip` / `assemble_bookend` tests in
   `tests/test_logo_bookend.py` (or rename the file to `tests/test_logo_reveal.py`
   since "bookend" no longer describes the feature).
@@ -171,12 +208,14 @@ added):
   approach already used to verify `create_logo_clip`/`aevalsrc` fixes in this
   session).
 
-## Open risk
+## Resolved risk (was "Open risk" pre-validation)
 
-The scale+position animation is the one piece of this design that's genuinely novel
-ffmpeg-filter-graph work (existing code only ever animated position, e.g. fades, never
-size). If per-frame scale expressions prove unreliable on this ffmpeg build, the
-fallback implementation is a small number of discrete overlay stages (big-centered →
-small-corner) joined without a smooth scale tween — still satisfies "pops up when the
-keyword is said," just with a harder cut instead of a smooth shrink. This will be
-resolved empirically during implementation, not decided upfront.
+The scale+position animation was the one piece of this design that was genuinely
+novel ffmpeg-filter-graph work (existing code only ever animated position, e.g.
+fades, never size). This was fully resolved empirically during plan-writing:
+per-frame `scale=eval=frame` combined with time-varying `overlay` `x`/`y`
+expressions does work correctly on this ffmpeg build (confirmed via pixel
+bounding-box sampling across a rendered test clip), but performance forced the
+architecture from one ffmpeg pass into the two-stage pre-render + time-offset
+overlay described in section 2. No further risk remains on this front — the plan
+proceeds directly to implementation.
