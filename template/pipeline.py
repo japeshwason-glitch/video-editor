@@ -1,7 +1,7 @@
-"""Async orchestrator: runs the 11 template steps for a Job, updating its state.
+"""Async orchestrator: runs the 10 template steps for a Job, updating its state.
 
 Blocking work (FFmpeg, Whisper, provider HTTP) runs in the default executor so the
-event loop stays responsive. Non-critical steps (subtitles, topic, logo, bg_remove,
+event loop stays responsive. Non-critical steps (subtitles, topic, logo,
 logo_clips) degrade to 'skipped' on failure; only enhance, composite, and assemble
 are fatal.
 """
@@ -14,7 +14,7 @@ from pathlib import Path
 from . import steps
 from .config import TemplateConfig
 from .jobs import Job
-from .providers.logo import get_logo_provider, remove_background_slazzer
+from .providers.logo import get_logo_provider
 from .providers.topic import extract_topic
 
 log = logging.getLogger(__name__)
@@ -92,28 +92,7 @@ async def run_pipeline(job: Job, cfg: TemplateConfig) -> None:
         else:
             job.set_step("logo", "skipped", f"{provider.name}: unavailable")
 
-        # 6a. Background removal via Slazzer
-        job.set_step("bg_remove", "running")
-        if logo_ok and cfg.slazzer_api_key:
-            transparent = workdir / "logo_transparent.png"
-            bg_ok = await _ex(
-                remove_background_slazzer,
-                logo_path,
-                cfg.slazzer_api_key,
-                transparent,
-            )
-            if bg_ok:
-                logo_path = transparent
-                job.logo_path = str(transparent)
-                job.set_step("bg_remove", "done", "background removed")
-            else:
-                job.set_step("bg_remove", "skipped", "Slazzer unavailable — using original logo")
-        elif logo_ok:
-            job.set_step("bg_remove", "skipped", "SLAZZER_API_KEY not set")
-        else:
-            job.set_step("bg_remove", "skipped", "no logo to process")
-
-        # 6b. Logo clips (intro + outro)
+        # 6a. Logo clips (intro + outro)
         job.set_step("logo_clips", "running")
         intro_path = workdir / "intro.mp4"
         outro_path = workdir / "outro.mp4"

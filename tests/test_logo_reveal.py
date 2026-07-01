@@ -1,4 +1,4 @@
-"""Tests for the logo bookend feature (Slazzer bg-removal + intro/outro clips)."""
+"""Tests for the keyword-timed logo reveal feature (logo generation + timed pop-in overlay)."""
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -7,50 +7,48 @@ import pytest
 
 # ── Task 1: config ────────────────────────────────────────────────────────────
 
-def test_config_slazzer_key_from_env(monkeypatch):
-    monkeypatch.setenv("SLAZZER_API_KEY", "mykey123")
+def test_config_deepai_key_from_env(monkeypatch):
+    monkeypatch.setenv("DEEPAI_API_KEY", "mykey123")
     monkeypatch.setenv("OPENAI_API_KEY", "")
     import importlib, template.config as _m
     importlib.reload(_m)
     cfg = _m.load_config()
-    assert cfg.slazzer_api_key == "mykey123"
+    assert cfg.deepai_api_key == "mykey123"
 
 
-def test_config_slazzer_key_missing(monkeypatch):
+def test_config_deepai_key_missing(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "")
     import importlib, template.config as _m
     importlib.reload(_m)
     # Delete AFTER reload so load_dotenv doesn't re-inject it from .env
-    monkeypatch.delenv("SLAZZER_API_KEY", raising=False)
+    monkeypatch.delenv("DEEPAI_API_KEY", raising=False)
     cfg = _m.load_config()
-    assert cfg.slazzer_api_key is None
+    assert cfg.deepai_api_key is None
 
 
-def test_config_logo_clip_duration_default(monkeypatch):
-    monkeypatch.delenv("TEMPLATE_LOGO_CLIP_DURATION", raising=False)
+def test_config_logo_reveal_duration_default(monkeypatch):
+    monkeypatch.delenv("TEMPLATE_LOGO_REVEAL_DURATION", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "")
     import importlib, template.config as _m
     importlib.reload(_m)
     cfg = _m.load_config()
-    assert cfg.logo_clip_duration == 4.0
+    assert cfg.logo_reveal_duration == 4.0
 
 
-def test_config_logo_clip_duration_custom(monkeypatch):
-    monkeypatch.setenv("TEMPLATE_LOGO_CLIP_DURATION", "6.0")
+def test_config_logo_reveal_duration_custom(monkeypatch):
+    monkeypatch.setenv("TEMPLATE_LOGO_REVEAL_DURATION", "6.0")
     monkeypatch.setenv("OPENAI_API_KEY", "")
     import importlib, template.config as _m
     importlib.reload(_m)
     cfg = _m.load_config()
-    assert cfg.logo_clip_duration == 6.0
+    assert cfg.logo_reveal_duration == 6.0
 
 
-def test_config_logo_clip_bg_default(monkeypatch):
-    monkeypatch.delenv("TEMPLATE_LOGO_CLIP_BG", raising=False)
-    monkeypatch.setenv("OPENAI_API_KEY", "")
-    import importlib, template.config as _m
-    importlib.reload(_m)
-    cfg = _m.load_config()
-    assert cfg.logo_clip_bg == "black"
+def test_config_no_logo_clip_bg_field():
+    import dataclasses
+    from template.config import TemplateConfig
+    fields = {f.name for f in dataclasses.fields(TemplateConfig)}
+    assert "logo_clip_bg" not in fields
 
 
 # ── Task 2: job step defs ─────────────────────────────────────────────────────
@@ -58,16 +56,8 @@ def test_config_logo_clip_bg_default(monkeypatch):
 def test_job_has_new_steps():
     from template.jobs import STEP_DEFS
     keys = [k for k, _ in STEP_DEFS]
-    assert "bg_remove" in keys
     assert "logo_clips" in keys
     assert "assemble" in keys
-
-
-def test_job_set_step_bg_remove():
-    from template.jobs import Job
-    job = Job(id="test", source_path="/tmp/x.mp4", source_name="x.mp4")
-    job.set_step("bg_remove", "done", "background removed")
-    assert job.step("bg_remove").status == "done"
 
 
 def test_job_set_step_logo_clips():
@@ -84,59 +74,118 @@ def test_job_set_step_assemble():
     assert job.step("assemble").status == "running"
 
 
-# ── Task 3: Slazzer bg removal ────────────────────────────────────────────────
+# ── Task 3: DeepAI logo generation ─────────────────────────────────────────────
 
-def test_slazzer_success(tmp_path):
-    from template.providers.logo import remove_background_slazzer
+def test_deepai_generate_success(tmp_path):
+    from template.providers.logo import DeepAILogoProvider
 
-    src = tmp_path / "logo.png"
-    src.write_bytes(b"fakepng")
-    dst = tmp_path / "logo_transparent.png"
+    out = tmp_path / "logo.png"
+    cfg = MagicMock()
+    cfg.deepai_api_key = "testkey"
 
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.content = b"transparentpng"
+    post_resp = MagicMock()
+    post_resp.status_code = 200
+    post_resp.json.return_value = {"output_url": "https://deepai.example/logo.png"}
 
-    with patch("template.providers.logo.httpx.post", return_value=mock_resp) as mock_post:
-        result = remove_background_slazzer(src, "testkey", dst)
+    get_resp = MagicMock()
+    get_resp.status_code = 200
+    get_resp.content = b"logopng"
+
+    with patch("template.providers.logo.httpx.post", return_value=post_resp) as mock_post, \
+         patch("template.providers.logo.httpx.get", return_value=get_resp):
+        result = DeepAILogoProvider(cfg).generate("a fox logo", "Acme", out)
 
     assert result is True
-    assert dst.read_bytes() == b"transparentpng"
-    mock_post.assert_called_once()
-    assert mock_post.call_args.kwargs["headers"] == {"api_key": "testkey"}
+    assert out.read_bytes() == b"logopng"
+    assert mock_post.call_args.kwargs["headers"] == {"api-key": "testkey"}
 
 
-def test_slazzer_non_200_returns_false(tmp_path):
-    from template.providers.logo import remove_background_slazzer
+def test_deepai_generate_non_200_returns_false(tmp_path):
+    from template.providers.logo import DeepAILogoProvider
 
-    src = tmp_path / "logo.png"
-    src.write_bytes(b"fakepng")
-    dst = tmp_path / "logo_transparent.png"
+    out = tmp_path / "logo.png"
+    cfg = MagicMock()
+    cfg.deepai_api_key = "badkey"
 
-    mock_resp = MagicMock()
-    mock_resp.status_code = 402
-    mock_resp.text = "payment required"
+    post_resp = MagicMock()
+    post_resp.status_code = 402
+    post_resp.text = "payment required"
 
-    with patch("template.providers.logo.httpx.post", return_value=mock_resp):
-        result = remove_background_slazzer(src, "badkey", dst)
+    with patch("template.providers.logo.httpx.post", return_value=post_resp):
+        result = DeepAILogoProvider(cfg).generate("a fox logo", "Acme", out)
 
     assert result is False
-    assert not dst.exists()
+    assert not out.exists()
 
 
-def test_slazzer_network_error_returns_false(tmp_path):
+def test_deepai_generate_network_error_returns_false(tmp_path):
     import httpx
-    from template.providers.logo import remove_background_slazzer
+    from template.providers.logo import DeepAILogoProvider
 
-    src = tmp_path / "logo.png"
-    src.write_bytes(b"fakepng")
-    dst = tmp_path / "logo_transparent.png"
+    out = tmp_path / "logo.png"
+    cfg = MagicMock()
+    cfg.deepai_api_key = "testkey"
 
     with patch("template.providers.logo.httpx.post", side_effect=httpx.TimeoutException("timeout")):
-        result = remove_background_slazzer(src, "testkey", dst)
+        result = DeepAILogoProvider(cfg).generate("a fox logo", "Acme", out)
 
     assert result is False
-    assert not dst.exists()
+    assert not out.exists()
+
+
+# ── Task 3b: Pollinations logo generation (free, keyless default) ─────────────
+
+def test_pollinations_generate_success(tmp_path):
+    from template.providers.logo import PollinationsLogoProvider
+
+    out = tmp_path / "logo.png"
+    get_resp = MagicMock()
+    get_resp.status_code = 200
+    get_resp.content = b"logojpeg"
+
+    with patch("template.providers.logo.httpx.get", return_value=get_resp) as mock_get:
+        result = PollinationsLogoProvider().generate("a fox logo", "Acme", out)
+
+    assert result is True
+    assert out.read_bytes() == b"logojpeg"
+    assert "image.pollinations.ai/prompt/" in mock_get.call_args.args[0]
+
+
+def test_pollinations_generate_non_200_returns_false(tmp_path):
+    from template.providers.logo import PollinationsLogoProvider
+
+    out = tmp_path / "logo.png"
+    get_resp = MagicMock()
+    get_resp.status_code = 500
+
+    with patch("template.providers.logo.httpx.get", return_value=get_resp):
+        result = PollinationsLogoProvider().generate("a fox logo", "Acme", out)
+
+    assert result is False
+    assert not out.exists()
+
+
+def test_pollinations_generate_network_error_returns_false(tmp_path):
+    import httpx
+    from template.providers.logo import PollinationsLogoProvider
+
+    out = tmp_path / "logo.png"
+
+    with patch("template.providers.logo.httpx.get", side_effect=httpx.TimeoutException("timeout")):
+        result = PollinationsLogoProvider().generate("a fox logo", "Acme", out)
+
+    assert result is False
+    assert not out.exists()
+
+
+def test_get_logo_provider_defaults_to_pollinations():
+    from template.providers.logo import get_logo_provider, PollinationsLogoProvider
+
+    cfg = MagicMock()
+    cfg.logo_provider = ""
+    provider = get_logo_provider(cfg)
+
+    assert isinstance(provider, PollinationsLogoProvider)
 
 
 # ── Task 4: create_logo_clip ──────────────────────────────────────────────────

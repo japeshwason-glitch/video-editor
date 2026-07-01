@@ -20,14 +20,12 @@ except Exception:
 class TemplateConfig:
     openai_api_key: str | None
     openai_text_model: str
-    logo_provider: str           # "openai" | "looka" | "none"
-    looka_api_key: str | None
-    slazzer_api_key: str | None  # Slazzer background-removal API key
+    logo_provider: str           # "pollinations" | "openai" | "deepai" | "none"
+    deepai_api_key: str | None
     target_res: str              # e.g. "1920x1080"
     fade_seconds: float
-    logo_position: str           # top-right | top-left | bottom-right | bottom-left
-    logo_clip_duration: float    # seconds each bookend clip runs (default 4.0)
-    logo_clip_bg: str            # FFmpeg color name for clip background (default "black")
+    logo_position: str           # top-right | top-left | bottom-right | bottom-left — corner the reveal shrinks into
+    logo_reveal_duration: float  # total on-screen seconds for the reveal, pop-in through fade-out (default 4.0)
 
     @property
     def target_wh(self) -> tuple[int, int]:
@@ -42,12 +40,10 @@ def load_config() -> TemplateConfig:
     return TemplateConfig(
         openai_api_key=(os.getenv("OPENAI_API_KEY") or "").strip() or None,
         openai_text_model=os.getenv("OPENAI_TEXT_MODEL", "gpt-4o-mini"),
-        logo_provider=os.getenv("LOGO_PROVIDER", "openai").strip().lower(),
-        looka_api_key=(os.getenv("LOOKA_API_KEY") or "").strip() or None,
-        slazzer_api_key=(os.getenv("SLAZZER_API_KEY") or "").strip() or None,
+        logo_provider=os.getenv("LOGO_PROVIDER", "pollinations").strip().lower(),
+        deepai_api_key=(os.getenv("DEEPAI_API_KEY") or "").strip() or None,
         target_res=os.getenv("TEMPLATE_TARGET_RES", "1920x1080"),
         fade_seconds=float(os.getenv("TEMPLATE_FADE_SECONDS", "1.0")),
         logo_position=os.getenv("TEMPLATE_LOGO_POSITION", "top-right").strip().lower(),
-        logo_clip_duration=float(os.getenv("TEMPLATE_LOGO_CLIP_DURATION", "4.0")),
-        logo_clip_bg=os.getenv("TEMPLATE_LOGO_CLIP_BG", "black").strip().lower(),
+        logo_reveal_duration=float(os.getenv("TEMPLATE_LOGO_REVEAL_DURATION", "4.0")),
     )
