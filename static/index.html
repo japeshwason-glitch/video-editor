@@ -505,8 +505,10 @@ body.idle .fl:hover{opacity:1;pointer-events:auto;}
   </div>
   <div id="tmplbody">
     <p class="tdesc">One click: upscale &amp; enhance → noise reduction → subtitle generation &amp; embedding →
-      AI topic extraction → brand logo → fade in/out → quality metrics → final render.</p>
+      topic extraction → optional logo embed → fade in/out → quality metrics → final render.</p>
     <input type="file" id="tfinp" accept="video/*,.mp4,.mov,.avi,.mkv,.webm,.m4v">
+    <p class="tdesc" style="margin:8px 0 4px">Optional: upload a logo to embed</p>
+    <input type="file" id="tlogoinp" accept="image/*,.png,.jpg,.jpeg,.webp">
     <button id="trun" disabled>🚀 Run pipeline</button>
     <div id="tprog" hidden>
       <div id="tbarwrap"><div id="tbar"></div></div>
@@ -1183,7 +1185,7 @@ init();
   mtabTmpl.addEventListener('click', () => setMode('tmpl'));
   setMode('chat');
 
-  const tfinp = g('tfinp'), trun = g('trun'), tprog = g('tprog'), tbar = g('tbar'),
+  const tfinp = g('tfinp'), tlogoinp = g('tlogoinp'), trun = g('trun'), tprog = g('tprog'), tbar = g('tbar'),
         tstatus = g('tstatus'), tsteps = g('tsteps'), tresult = g('tresult'),
         ttopic = g('ttopic'), tlogo = g('tlogo'), tmetrics = g('tmetrics'),
         tdl = g('tdl'), treset = g('treset');
@@ -1201,6 +1203,7 @@ init();
     tstatus.textContent = 'Uploading…';
     const fd = new FormData();
     fd.append('file', tfinp.files[0]);
+    if (tlogoinp.files.length) fd.append('logo', tlogoinp.files[0]);
     try {
       const r = await fetch(`${API}/template/run`, { method: 'POST', body: fd });
       if (!r.ok) {
@@ -1252,7 +1255,6 @@ init();
     tresult.hidden = false;
     let html = '';
     if (d.topic)       html += `<div class="trow"><b>Topic:</b> ${d.topic}</div>`;
-    if (d.brand_name)  html += `<div class="trow"><b>Brand:</b> ${d.brand_name}</div>`;
     if (d.keywords && d.keywords.length)
       html += `<div class="trow"><b>Keywords:</b> ${d.keywords.join(', ')}</div>`;
     if (d.summary)     html += `<div class="trow tmuted">${d.summary}</div>`;
