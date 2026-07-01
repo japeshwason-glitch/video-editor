@@ -53,25 +53,19 @@ def test_config_no_logo_clip_bg_field():
 
 # ── Task 2: job step defs ─────────────────────────────────────────────────────
 
-def test_job_has_new_steps():
+def test_job_has_logo_reveal_step():
     from template.jobs import STEP_DEFS
     keys = [k for k, _ in STEP_DEFS]
-    assert "logo_clips" in keys
-    assert "assemble" in keys
+    assert "logo_reveal" in keys
+    assert "logo_clips" not in keys
+    assert "assemble" not in keys
 
 
-def test_job_set_step_logo_clips():
+def test_job_set_step_logo_reveal():
     from template.jobs import Job
     job = Job(id="test", source_path="/tmp/x.mp4", source_name="x.mp4")
-    job.set_step("logo_clips", "skipped", "no logo")
-    assert job.step("logo_clips").status == "skipped"
-
-
-def test_job_set_step_assemble():
-    from template.jobs import Job
-    job = Job(id="test", source_path="/tmp/x.mp4", source_name="x.mp4")
-    job.set_step("assemble", "running")
-    assert job.step("assemble").status == "running"
+    job.set_step("logo_reveal", "done", "at 5.0s (keyword)")
+    assert job.step("logo_reveal").status == "done"
 
 
 # ── Task 3: DeepAI logo generation ─────────────────────────────────────────────

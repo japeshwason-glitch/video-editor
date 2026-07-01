@@ -10,16 +10,15 @@ from dataclasses import dataclass, field
 # Ordered pipeline steps shown in the UI. The single FFmpeg enhance pass covers
 # both "enhance" and "denoise"; both are reported so the user sees each effect.
 STEP_DEFS: list[tuple[str, str]] = [
-    ("probe",      "Analyzing source"),
-    ("enhance",    "Upscaling & enhancing"),
-    ("denoise",    "Reducing noise"),
-    ("subtitles",  "Generating subtitles"),
-    ("topic",      "Extracting topic (AI)"),
-    ("logo",       "Generating brand logo"),
-    ("logo_clips", "Rendering intro & outro clips"),
-    ("composite",  "Compositing subtitles & fades"),
-    ("assemble",   "Assembling final video with bookends"),
-    ("metrics",    "Quality metrics & final render"),
+    ("probe",       "Analyzing source"),
+    ("enhance",     "Upscaling & enhancing"),
+    ("denoise",     "Reducing noise"),
+    ("subtitles",   "Generating subtitles"),
+    ("topic",       "Extracting topic (AI)"),
+    ("logo",        "Generating brand logo"),
+    ("composite",   "Compositing subtitles & fades"),
+    ("logo_reveal", "Timing brand logo to keyword mention"),
+    ("metrics",     "Quality metrics & final render"),
 ]
 
 # Statuses that count as "no longer pending" for progress.
