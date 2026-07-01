@@ -182,65 +182,65 @@ def test_get_logo_provider_defaults_to_pollinations():
     assert isinstance(provider, PollinationsLogoProvider)
 
 
-# ── Task 4: create_logo_clip ──────────────────────────────────────────────────
+# ── Task 5: render_logo_reveal_clip ──────────────────────────────────────────
 
-def test_create_logo_clip_command_structure(tmp_path):
+def test_render_logo_reveal_clip_command_structure(tmp_path):
     from template import steps
 
     logo = tmp_path / "logo.png"
     logo.write_bytes(b"fakepng")
-    out = tmp_path / "intro.mp4"
+    out = tmp_path / "reveal_clip.mov"
 
     captured = {}
 
     def fake_run(cmd):
         captured["cmd"] = cmd
-        return True, "gpu"
+        return True, ""
 
-    with patch.object(steps, "_run_with_fallback", side_effect=fake_run):
-        ok, info = steps.create_logo_clip(logo, out, 1920, 1080, duration=4.0, bg="black")
+    with patch.object(steps, "_run", side_effect=fake_run):
+        ok, info = steps.render_logo_reveal_clip(logo, out, 1920, 1080, duration=4.0, corner="bottom-right")
 
     assert ok is True
     cmd = captured["cmd"]
     assert cmd[0] == "ffmpeg"
-    assert "-t" in cmd
-    assert cmd[cmd.index("-t") + 1] == "4.0"
-    assert any("color=c=black:size=1920x1080:rate=25" in tok for tok in cmd)
+    assert any("size=1920x1080" in tok for tok in cmd)
     assert str(logo) in cmd
     assert str(out) == cmd[-1]
+    assert "-c:v" in cmd and cmd[cmd.index("-c:v") + 1] == "qtrle"
 
 
-def test_create_logo_clip_filter_contains_overlay_and_fade(tmp_path):
+def test_render_logo_reveal_clip_filter_contains_shrink_and_fade(tmp_path):
     from template import steps
 
     logo = tmp_path / "logo.png"
     logo.write_bytes(b"x")
-    out = tmp_path / "clip.mp4"
+    out = tmp_path / "clip.mov"
     captured = {}
 
     def fake_run(cmd):
         captured["cmd"] = cmd
-        return True, "gpu"
+        return True, ""
 
-    with patch.object(steps, "_run_with_fallback", side_effect=fake_run):
-        steps.create_logo_clip(logo, out, 1280, 720, duration=5.0)
+    with patch.object(steps, "_run", side_effect=fake_run):
+        steps.render_logo_reveal_clip(logo, out, 1920, 1080, duration=4.0, corner="top-left")
 
     fc = captured["cmd"][captured["cmd"].index("-filter_complex") + 1]
     assert "overlay" in fc
     assert "fade=t=in" in fc
     assert "fade=t=out" in fc
-    assert "scale=iw*0.35:-1" in fc
+    assert "eval=frame" in fc
+    assert "yuva420p" in fc
 
 
-def test_create_logo_clip_returns_false_on_ffmpeg_failure(tmp_path):
+def test_render_logo_reveal_clip_returns_false_on_ffmpeg_failure(tmp_path):
     from template import steps
 
     logo = tmp_path / "logo.png"
     logo.write_bytes(b"x")
-    out = tmp_path / "clip.mp4"
+    out = tmp_path / "clip.mov"
 
-    with patch.object(steps, "_run_with_fallback", return_value=(False, "ffmpeg error")):
-        ok, info = steps.create_logo_clip(logo, out, 1920, 1080)
+    with patch.object(steps, "_run", return_value=(False, "ffmpeg error")):
+        ok, info = steps.render_logo_reveal_clip(logo, out, 1920, 1080)
 
     assert ok is False
     assert "ffmpeg error" in info

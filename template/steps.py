@@ -164,41 +164,86 @@ def transcribe_srt(src: Path, srt_path: Path) -> tuple[bool, list]:
     return True, segments
 
 
-# ── Step: logo clip (intro / outro bookend) ───────────────────────────────────
+# ── Step: animated logo reveal clip (rendered standalone, then overlaid) ───────
 
-def create_logo_clip(
+def _reveal_corner_xy(position: str, pad: int) -> tuple[str, str]:
+    return {
+        "top-right":    (f"W-w-{pad}", f"{pad}"),
+        "top-left":     (f"{pad}", f"{pad}"),
+        "bottom-right": (f"W-w-{pad}", f"H-h-{pad}"),
+        "bottom-left":  (f"{pad}", f"H-h-{pad}"),
+    }.get(position, (f"W-w-{pad}", f"{pad}"))
+
+
+def render_logo_reveal_clip(
     logo_path: Path,
     out_path: Path,
     W: int,
     H: int,
     duration: float = 4.0,
-    bg: str = "black",
+    corner: str = "top-right",
 ) -> tuple[bool, str]:
-    """Render a short video clip: logo centered on a solid-colour background, fade in/out.
+    """Render the animated logo reveal as its own short clip with an alpha channel:
+    pops up centered, holds, shrinks into `corner`, holds again, then fades out.
 
-    Called twice per job — once for intro.mp4, once for outro.mp4.
-    Returns (True, backend) on success, (False, stderr_tail) on failure. Never raises.
+    Rendered standalone (not against the main video) so the expensive per-frame
+    scale animation only runs for `duration` seconds, not the whole video's
+    length — confirmed ~0.7s even at 1920x1080. `apply_logo_reveal` overlays this
+    clip onto the main video afterwards.
+
+    Uses `qtrle` (lossless, alpha-capable) since this is a CPU-only intermediate
+    render with no GPU/CPU choice to make — failures are returned as-is via `_run`,
+    not retried through `_run_with_fallback`.
+
+    Returns (True, "") on success, (False, stderr_tail) on failure. Never raises.
     """
-    fade_out_st = max(0.0, duration - 0.5)
-    fc = (
-        f"[2:v]scale=iw*0.35:-1[lg];"
-        f"[0:v][lg]overlay=(W-w)/2:(H-h)/2,"
-        f"fade=t=in:st=0:d=0.5,"
-        f"fade=t=out:st={fade_out_st:.2f}:d=0.5[v]"
+    pad = 24
+    center_w = round(min(W, H) * 0.32)
+    corner_w = round(min(W, H) * 0.12)
+    delta_w = center_w - corner_w
+
+    hold1_end  = 1.1
+    shrink_end = 1.6
+    hold2_end  = duration - 0.4
+    shrink_dur = shrink_end - hold1_end
+
+    corner_x, corner_y = _reveal_corner_xy(corner, pad)
+
+    scale_w = (
+        f"if(lte(t,{hold1_end}),{center_w},"
+        f"if(lte(t,{shrink_end}),{center_w}-(t-{hold1_end})/{shrink_dur}*{delta_w},"
+        f"{corner_w}))"
     )
+    ov_x = (
+        f"if(lte(t,{hold1_end}),(W-w)/2,"
+        f"if(lte(t,{shrink_end}),(W-w)/2-(t-{hold1_end})/{shrink_dur}*((W-w)/2-({corner_x})),"
+        f"({corner_x})))"
+    )
+    ov_y = (
+        f"if(lte(t,{hold1_end}),(H-h)/2,"
+        f"if(lte(t,{shrink_end}),(H-h)/2-(t-{hold1_end})/{shrink_dur}*((H-h)/2-({corner_y})),"
+        f"({corner_y})))"
+    )
+
+    fc = (
+        f"[0:v]format=yuva420p[bg];"
+        f"[1:v]scale=w='{scale_w}':h=-1:eval=frame,format=yuva420p,"
+        f"fade=t=in:st=0:d=0.4:alpha=1,"
+        f"fade=t=out:st={hold2_end}:d=0.4:alpha=1[lg];"
+        f"[bg][lg]overlay=x='{ov_x}':y='{ov_y}'[v]"
+    )
+
     cmd = [
         "ffmpeg", "-y",
-        "-f", "lavfi", "-i", f"color=c={bg}:size={W}x{H}:rate=25",
-        "-f", "lavfi", "-i", "aevalsrc=0:c=stereo:s=44100",
+        "-f", "lavfi", "-i", f"color=c=black@0.0:size={W}x{H}:rate=25:d={duration}",
         "-loop", "1", "-i", str(logo_path),
         "-filter_complex", fc,
-        "-map", "[v]", "-map", "1:a",
+        "-map", "[v]",
         "-t", str(duration),
-        "-c:v", "h264_nvenc", "-preset", "p5",
-        "-c:a", "aac", "-ar", "44100", "-b:a", "192k",
+        "-c:v", "qtrle",
         str(out_path),
     ]
-    return _run_with_fallback(cmd)
+    return _run(cmd)
 
 
 # ── Step: bookend assembly (intro + main + outro concat) ──────────────────────
