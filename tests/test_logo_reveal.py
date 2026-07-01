@@ -317,3 +317,33 @@ def test_composite_does_not_accept_logo_path():
 
     sig = inspect.signature(steps.composite)
     assert "logo_path" not in sig.parameters
+
+
+# ── transcribe_srt returns segments ────────────────────────────────────────────
+
+def test_transcribe_srt_returns_segments_on_success(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from template import steps
+
+    fake_segments = [SimpleNamespace(start=0.0, end=2.0, text="hello world")]
+    monkeypatch.setattr(steps, "transcribe_segments", lambda path: (fake_segments, None))
+
+    srt_path = tmp_path / "out.srt"
+    has_subs, segments = steps.transcribe_srt(tmp_path / "src.mp4", srt_path)
+
+    assert has_subs is True
+    assert segments == fake_segments
+    assert srt_path.exists()
+
+
+def test_transcribe_srt_returns_empty_segments_when_no_speech(tmp_path, monkeypatch):
+    from template import steps
+
+    monkeypatch.setattr(steps, "transcribe_segments", lambda path: ([], None))
+
+    srt_path = tmp_path / "out.srt"
+    has_subs, segments = steps.transcribe_srt(tmp_path / "src.mp4", srt_path)
+
+    assert has_subs is False
+    assert segments == []
+    assert not srt_path.exists()

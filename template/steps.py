@@ -111,17 +111,20 @@ def enhance(src: Path, dst: Path, cfg, before: dict) -> tuple[bool, str]:
 
 
 # ── Step: subtitles (transcribe → SRT) ─────────────────────────────────────────
-def transcribe_srt(src: Path, srt_path: Path) -> bool:
-    """Returns True if a non-empty SRT was written."""
+def transcribe_srt(src: Path, srt_path: Path) -> tuple[bool, list]:
+    """Returns (has_subs, segments). `segments` are the raw faster-whisper Segment
+    objects (each with `.start`/`.end`/`.text`) — kept around so the logo-reveal
+    step can search transcript timing, not just its flattened SRT text.
+    """
     segments, _info = transcribe_segments(src)
     if not segments:
-        return False
+        return False, []
     srt = segments_to_srt(segments)
     if not srt.strip():
-        return False
+        return False, []
     srt_path.parent.mkdir(parents=True, exist_ok=True)
     srt_path.write_text(srt, encoding="utf-8")
-    return True
+    return True, segments
 
 
 # ── Step: logo clip (intro / outro bookend) ───────────────────────────────────
