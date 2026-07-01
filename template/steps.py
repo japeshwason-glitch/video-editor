@@ -5,6 +5,7 @@ the GPU (nvenc) first and fall back to CPU (libx264) — mirroring the chat edit
 behavior in main.py.
 """
 import logging
+import re
 import subprocess
 from pathlib import Path
 
@@ -58,6 +59,42 @@ def _run_with_fallback(gpu_cmd: list[str]) -> tuple[bool, str]:
     if ok2:
         return True, "cpu"
     return False, err2
+
+
+# ── Keyword-timed reveal: when should the logo appear? ────────────────────────
+def find_reveal_timestamp(
+    keywords: list[str],
+    segments: list,
+    video_duration: float,
+    reveal_duration: float = 4.0,
+) -> tuple[float, bool]:
+    """Find when to show the logo reveal.
+
+    Searches `segments` (objects with `.start` and `.text`, e.g. faster-whisper
+    Segment) for the first whole-word, case-insensitive match of any keyword, in
+    rank order — `keywords[0]` is most relevant and is tried across every segment
+    before falling through to `keywords[1]`. Returns that segment's start time.
+
+    If no keyword matches anywhere, falls back to the video's midpoint.
+
+    The returned timestamp is always clamped so a `reveal_duration`-second window
+    starting there fits inside `video_duration`. Never raises.
+
+    Returns (timestamp_seconds, matched) — `matched` is False when the midpoint
+    fallback was used.
+    """
+    latest_start = max(0.0, video_duration - reveal_duration)
+
+    for keyword in keywords:
+        keyword = (keyword or "").strip()
+        if not keyword:
+            continue
+        pattern = re.compile(r"\b" + re.escape(keyword) + r"\b", re.IGNORECASE)
+        for segment in segments:
+            if pattern.search(segment.text or ""):
+                return min(max(0.0, segment.start), latest_start), True
+
+    return min(video_duration / 2.0, latest_start), False
 
 
 # ── Metrics ───────────────────────────────────────────────────────────────────

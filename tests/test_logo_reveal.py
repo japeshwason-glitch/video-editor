@@ -347,3 +347,67 @@ def test_transcribe_srt_returns_empty_segments_when_no_speech(tmp_path, monkeypa
     assert has_subs is False
     assert segments == []
     assert not srt_path.exists()
+
+
+# ── find_reveal_timestamp ───────────────────────────────────────────────────────
+
+def _seg(start, text):
+    from types import SimpleNamespace
+    return SimpleNamespace(start=start, end=start + 2.0, text=text)
+
+
+def test_find_reveal_timestamp_matches_first_ranked_keyword():
+    from template.steps import find_reveal_timestamp
+
+    segments = [
+        _seg(0.0, "welcome to the show"),
+        _seg(5.0, "today we talk about pizza"),
+        _seg(10.0, "and also about bread"),
+    ]
+    ts, matched = find_reveal_timestamp(["pizza", "bread"], segments, video_duration=20.0)
+    assert matched is True
+    assert ts == 5.0  # "pizza" is ranked first and found, even though "bread" appears later
+
+
+def test_find_reveal_timestamp_falls_through_to_lower_ranked_keyword():
+    from template.steps import find_reveal_timestamp
+
+    segments = [_seg(0.0, "welcome to the show"), _seg(10.0, "and also about bread")]
+    ts, matched = find_reveal_timestamp(["pizza", "bread"], segments, video_duration=20.0)
+    assert matched is True
+    assert ts == 10.0
+
+
+def test_find_reveal_timestamp_case_insensitive_whole_word():
+    from template.steps import find_reveal_timestamp
+
+    segments = [_seg(3.0, "This CATEGORY is neat"), _seg(8.0, "I love my Cat")]
+    ts, matched = find_reveal_timestamp(["cat"], segments, video_duration=20.0)
+    assert matched is True
+    assert ts == 8.0  # "category" must not match the whole word "cat"
+
+
+def test_find_reveal_timestamp_no_match_falls_back_to_midpoint():
+    from template.steps import find_reveal_timestamp
+
+    segments = [_seg(0.0, "nothing relevant here")]
+    ts, matched = find_reveal_timestamp(["spaceship"], segments, video_duration=20.0)
+    assert matched is False
+    assert ts == 10.0
+
+
+def test_find_reveal_timestamp_clamps_near_video_end():
+    from template.steps import find_reveal_timestamp
+
+    segments = [_seg(19.0, "the pizza is here")]
+    ts, matched = find_reveal_timestamp(["pizza"], segments, video_duration=20.0, reveal_duration=4.0)
+    assert matched is True
+    assert ts == 16.0  # clamped so a 4s reveal window still fits inside a 20s video
+
+
+def test_find_reveal_timestamp_empty_segments_falls_back_to_midpoint():
+    from template.steps import find_reveal_timestamp
+
+    ts, matched = find_reveal_timestamp(["pizza"], [], video_duration=10.0)
+    assert matched is False
+    assert ts == 5.0
