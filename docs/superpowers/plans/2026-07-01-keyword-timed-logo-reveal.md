@@ -200,8 +200,11 @@ TEMPLATE_LOGO_REVEAL_DURATION=4.0
 
 - [ ] **Step 8: Commit**
 
+`.env` is gitignored and must never be committed — it holds real secrets
+(`DEEPAI_API_KEY`). Only `.env.example` (no secrets) is tracked.
+
 ```bash
-git add template/config.py .env .env.example tests/test_logo_bookend.py tests/test_logo_reveal.py
+git add template/config.py .env.example tests/test_logo_bookend.py tests/test_logo_reveal.py
 git commit -m "feat(config): rename logo_clip_duration to logo_reveal_duration, drop logo_clip_bg"
 ```
 
