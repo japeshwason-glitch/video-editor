@@ -14,7 +14,6 @@ from pathlib import Path
 from . import steps
 from .config import TemplateConfig
 from .jobs import Job
-from .providers.logo import get_logo_provider
 from .providers.topic import extract_topic
 
 log = logging.getLogger(__name__)
@@ -77,22 +76,6 @@ async def run_pipeline(job: Job, cfg: TemplateConfig) -> None:
         job.topic = topic
         job.set_step("topic", "done", topic.get("topic", ""))
 
-        # 6. Logo generation
-        job.set_step("logo", "running")
-        logo_path = workdir / "logo.png"
-        provider = get_logo_provider(cfg)
-        logo_ok = await _ex(
-            provider.generate,
-            topic.get("logo_prompt", ""),
-            topic.get("brand_name", "Studio"),
-            logo_path,
-        )
-        if logo_ok:
-            job.logo_path = str(logo_path)
-            job.set_step("logo", "done", f"via {provider.name}")
-        else:
-            job.set_step("logo", "skipped", f"{provider.name}: unavailable")
-
         # 7. Composite (subtitles + fades on main video — no logo overlay)
         job.set_step("composite", "running")
         composited = workdir / "composited.mp4"
@@ -114,7 +97,8 @@ async def run_pipeline(job: Job, cfg: TemplateConfig) -> None:
         final = workdir / "final.mp4"
         W, H = cfg.target_wh
         reveal_done = False
-        if logo_ok:
+        logo_path = Path(job.logo_path) if job.logo_path else None
+        if logo_path and logo_path.exists():
             reveal_ts, matched = steps.find_reveal_timestamp(
                 topic.get("keywords", []), segments, video_duration, cfg.logo_reveal_duration,
             )
@@ -139,7 +123,7 @@ async def run_pipeline(job: Job, cfg: TemplateConfig) -> None:
             else:
                 job.set_step("logo_reveal", "skipped", f"reveal render failed — {detail}")
         else:
-            job.set_step("logo_reveal", "skipped", "no logo available")
+            job.set_step("logo_reveal", "skipped", "no logo provided")
 
         if not reveal_done:
             shutil.copy2(str(composited), str(final))
