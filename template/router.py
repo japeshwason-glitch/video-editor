@@ -1,10 +1,10 @@
 """FastAPI router for the template pipeline. Mounted by main.py under /template.
 
 Endpoints:
-  POST /template/run                 multipart video → {job_id}; pipeline starts async
+  POST /template/run                 multipart video (+ optional logo image) → {job_id}; pipeline starts async
   GET  /template/status/{job_id}     job state (steps, progress, topic, metrics, ...)
   GET  /template/result/{job_id}     stream the final video (404 until ready)
-  GET  /template/logo/{job_id}       stream the generated logo PNG (404 if none)
+  GET  /template/logo/{job_id}       stream the uploaded logo image (404 if none)
 """
 import asyncio
 import logging
@@ -14,7 +14,7 @@ from pathlib import Path
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
-from media import VIDEO_EXTS
+from media import IMAGE_EXTS, VIDEO_EXTS
 from .config import load_config
 from .jobs import store
 from .pipeline import run_pipeline
@@ -28,7 +28,7 @@ router = APIRouter(prefix="/template", tags=["template"])
 
 
 @router.post("/run")
-async def run(file: UploadFile = File(...)):
+async def run(file: UploadFile = File(...), logo: UploadFile | None = File(None)):
     suffix = Path(file.filename or "").suffix.lower() or ".mp4"
     if suffix not in VIDEO_EXTS:
         raise HTTPException(status_code=400,
@@ -40,7 +40,19 @@ async def run(file: UploadFile = File(...)):
     dest.write_bytes(content)
     log.info("Template upload: %s → %s (%d bytes)", file.filename, dest.name, len(content))
 
-    job = store.create(source_path=str(dest), source_name=file.filename or dest.name)
+    logo_path: str | None = None
+    if logo is not None and logo.filename:
+        logo_suffix = Path(logo.filename).suffix.lower()
+        if logo_suffix not in IMAGE_EXTS:
+            raise HTTPException(status_code=400,
+                                detail=f"Unsupported logo type '{logo_suffix}'. Allowed: {sorted(IMAGE_EXTS)}")
+        logo_dest = UPLOADS_DIR / f"tmpl_logo_{file_id}{logo_suffix}"
+        logo_content = await logo.read()
+        logo_dest.write_bytes(logo_content)
+        logo_path = str(logo_dest)
+        log.info("Template logo upload: %s → %s (%d bytes)", logo.filename, logo_dest.name, len(logo_content))
+
+    job = store.create(source_path=str(dest), source_name=file.filename or dest.name, logo_path=logo_path)
     asyncio.create_task(run_pipeline(job, load_config()))
     return {"job_id": job.id}
 
