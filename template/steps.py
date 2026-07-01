@@ -149,7 +149,7 @@ def create_logo_clip(
     cmd = [
         "ffmpeg", "-y",
         "-f", "lavfi", "-i", f"color=c={bg}:size={W}x{H}:rate=25",
-        "-f", "lavfi", "-i", "aevalsrc=0:c=stereo:r=44100",
+        "-f", "lavfi", "-i", "aevalsrc=0:c=stereo:s=44100",
         "-loop", "1", "-i", str(logo_path),
         "-filter_complex", fc,
         "-map", "[v]", "-map", "1:a",
