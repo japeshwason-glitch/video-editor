@@ -16,6 +16,7 @@ STEP_DEFS: list[tuple[str, str]] = [
     ("subtitles",   "Generating subtitles"),
     ("topic",       "Extracting topic (AI)"),
     ("composite",   "Compositing subtitles & fades"),
+    ("logo_prep",   "Preparing logo"),
     ("logo_reveal", "Adding logo reveal"),
     ("metrics",     "Quality metrics & final render"),
 ]

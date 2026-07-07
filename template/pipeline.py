@@ -1,7 +1,7 @@
 """Async orchestrator: runs the 9 template steps for a Job, updating its state.
 
 Blocking work (FFmpeg, Whisper, provider HTTP) runs in the default executor so the
-event loop stays responsive. Non-critical steps (subtitles, topic, logo,
+event loop stays responsive. Non-critical steps (subtitles, topic, logo_prep,
 logo_reveal) degrade to 'skipped' on failure; only enhance and composite are
 fatal.
 """
@@ -14,6 +14,7 @@ from pathlib import Path
 from . import steps
 from .config import TemplateConfig
 from .jobs import Job
+from .providers.logo_cutout import ensure_transparent_logo
 from .providers.topic import extract_topic
 
 log = logging.getLogger(__name__)
@@ -58,6 +59,8 @@ async def run_pipeline(job: Job, cfg: TemplateConfig) -> None:
 
         enhanced_meta = await _ex(steps.probe_metrics, enhanced)
         video_duration = float(enhanced_meta.get("duration_secs") or 0.0)
+        video_w = enhanced_meta.get("width") or 0
+        video_h = enhanced_meta.get("height") or 0
 
         # 4. Subtitles (transcribe → SRT), keeping segments for the reveal step
         job.set_step("subtitles", "running")
@@ -92,12 +95,30 @@ async def run_pipeline(job: Job, cfg: TemplateConfig) -> None:
             raise _FatalStep(f"Compositing failed: {detail}")
         job.set_step("composite", "done", detail)
 
+        # 7.5. Logo prep (cut out a real transparent logo from a flattened upload)
+        job.set_step("logo_prep", "running")
+        logo_path = Path(job.logo_path) if job.logo_path else None
+        if logo_path and logo_path.exists():
+            prepped_path = workdir / "logo_prepped.png"
+            prep_ok, prep_detail = await _ex(ensure_transparent_logo, logo_path, prepped_path)
+            if prep_ok:
+                logo_path = prepped_path
+                job.set_step("logo_prep", "done", prep_detail)
+            else:
+                job.set_step("logo_prep", "skipped", f"using original logo — {prep_detail}")
+        else:
+            job.set_step("logo_prep", "skipped", "no logo provided")
+
         # 8. Logo reveal (timed to the keyword mention, or the video's midpoint)
         job.set_step("logo_reveal", "running")
         final = workdir / "final.mp4"
-        W, H = cfg.target_wh
+        # Render the reveal clip at the video's *actual* dimensions, not the
+        # configured target — enhance() only scales up to cfg.target_wh when the
+        # source is smaller than it (see steps.enhance's `need_scale`); a source
+        # already at or above the target passes through untouched, so the frame
+        # this gets overlaid onto is not necessarily cfg.target_wh.
+        W, H = (video_w, video_h) if video_w and video_h else cfg.target_wh
         reveal_done = False
-        logo_path = Path(job.logo_path) if job.logo_path else None
         if logo_path and logo_path.exists():
             reveal_ts, matched = steps.find_reveal_timestamp(
                 topic.get("keywords", []), segments, video_duration, cfg.logo_reveal_duration,

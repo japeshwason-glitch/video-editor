@@ -184,7 +184,9 @@ def render_logo_reveal_clip(
     corner: str = "top-right",
 ) -> tuple[bool, str]:
     """Render the animated logo reveal as its own short clip with an alpha channel:
-    pops up centered, holds, shrinks into `corner`, holds again, then fades out.
+    pops up centered (with a slight overshoot), holds, eases into a shrink toward
+    `corner`, holds again, then fades out. A soft drop shadow trails the logo for
+    its whole visible lifetime.
 
     Rendered standalone (not against the main video) so the expensive per-frame
     scale animation only runs for `duration` seconds, not the whole video's
@@ -209,25 +211,63 @@ def render_logo_reveal_clip(
 
     corner_x, corner_y = _reveal_corner_xy(corner, pad)
 
+    # Ease-out-cubic progress for the shrink phase (0 at hold1_end, 1 at shrink_end).
+    shrink_p = f"((t-{hold1_end})/{shrink_dur})"
+    eased    = f"(1-pow(1-{shrink_p},3))"
+
+    # Pop-in-with-overshoot progress for 0→hold1_end: an ease-out-back curve,
+    # f(q) = 1 - c3*u^3 + c1*u^2 where u=1-q, so it runs 0→~1.1→1 as q runs 0→1.
+    # Written in terms of u (always >= 0 for q in [0,1]) because ffmpeg's `pow`
+    # is undefined for a negative base, and (q-1) would otherwise go negative.
+    _EASE_BACK_C1 = 1.70158
+    _EASE_BACK_C3 = _EASE_BACK_C1 + 1
+    pop_u = f"(({hold1_end}-t)/{hold1_end})"
+    pop_factor = (
+        f"(1-{_EASE_BACK_C3}*pow({pop_u},3)+{_EASE_BACK_C1}*pow({pop_u},2))"
+    )
+    # Clamp the pop-in width away from 0 — a literal 0px width would make the
+    # scale filter fail outright at t=0.
+    pop_scale_w = f"max(48,{center_w}*{pop_factor})"
+
     scale_w = (
-        f"if(lte(t,{hold1_end}),{center_w},"
-        f"if(lte(t,{shrink_end}),{center_w}-(t-{hold1_end})/{shrink_dur}*{delta_w},"
+        f"if(lte(t,{hold1_end}),{pop_scale_w},"
+        f"if(lte(t,{shrink_end}),{center_w}-{eased}*{delta_w},"
         f"{corner_w}))"
     )
     ov_x = (
         f"if(lte(t,{hold1_end}),(W-w)/2,"
-        f"if(lte(t,{shrink_end}),(W-w)/2-(t-{hold1_end})/{shrink_dur}*((W-w)/2-({corner_x})),"
+        f"if(lte(t,{shrink_end}),(W-w)/2-{eased}*((W-w)/2-({corner_x})),"
         f"({corner_x})))"
     )
     ov_y = (
         f"if(lte(t,{hold1_end}),(H-h)/2,"
-        f"if(lte(t,{shrink_end}),(H-h)/2-(t-{hold1_end})/{shrink_dur}*((H-h)/2-({corner_y})),"
+        f"if(lte(t,{shrink_end}),(H-h)/2-{eased}*((H-h)/2-({corner_y})),"
         f"({corner_y})))"
     )
 
+    # Drop shadow: a blurred, darkened, dimmed, offset copy of the logo, baked
+    # into a single flattened "logo+shadow" image *before* the dynamic
+    # scale/fade/position animation runs. Blurring the animated (eval=frame)
+    # layer directly — i.e. split it post-scale and boxblur one branch — was
+    # tried first, but reliably crashed or froze ffmpeg's filtergraph scheduler
+    # (confirmed empirically: boxblur on a per-frame-resizing stream corrupts
+    # memory, and even a plain `lut` downstream of a `split` fed by an
+    # eval=frame scale desyncs that branch and freezes it mid-animation).
+    # Compositing the shadow once, on a static/padded copy of the source logo,
+    # sidesteps the bug entirely — the flattened result is then scaled, faded,
+    # and positioned as a single unit via the exact same pipeline the sharp
+    # logo alone used before, so shadow and logo move in perfect lockstep.
+    shadow_pad = 20
+    shadow_dx, shadow_dy = 6, 6
+
     fc = (
         f"[0:v]format=yuva420p[bg];"
-        f"[1:v]scale=w='{scale_w}':h=-1:eval=frame,format=yuva420p,"
+        f"[1:v]format=yuva420p,"
+        f"pad=w=iw+{2 * shadow_pad}:h=ih+{2 * shadow_pad}:x={shadow_pad}:y={shadow_pad}:color=black@0.0,"
+        f"split=2[logo_sharp][logo_shadow_src];"
+        f"[logo_shadow_src]boxblur=6:2,lut=y=0:u=128:v=128:a=val*0.45[logo_shadow];"
+        f"[logo_shadow][logo_sharp]overlay=x={shadow_dx}:y={shadow_dy}[logo_composed];"
+        f"[logo_composed]scale=w='{scale_w}':h=-1:eval=frame,format=yuva420p,"
         f"fade=t=in:st=0:d=0.4:alpha=1,"
         f"fade=t=out:st={hold2_end}:d=0.4:alpha=1[lg];"
         f"[bg][lg]overlay=x='{ov_x}':y='{ov_y}'[v]"

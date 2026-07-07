@@ -58,6 +58,20 @@ def test_job_set_step_logo_reveal():
     assert job.step("logo_reveal").status == "done"
 
 
+def test_job_has_logo_prep_step_before_logo_reveal():
+    from template.jobs import STEP_DEFS
+    keys = [k for k, _ in STEP_DEFS]
+    assert "logo_prep" in keys
+    assert keys.index("composite") < keys.index("logo_prep") < keys.index("logo_reveal")
+
+
+def test_job_set_step_logo_prep():
+    from template.jobs import Job
+    job = Job(id="test", source_path="/tmp/x.mp4", source_name="x.mp4")
+    job.set_step("logo_prep", "done", "already transparent")
+    assert job.step("logo_prep").status == "done"
+
+
 def test_to_public_dict_has_no_brand_name_key():
     from template.jobs import Job
     job = Job(id="test", source_path="/tmp/x.mp4", source_name="x.mp4")
@@ -127,6 +141,79 @@ def test_render_logo_reveal_clip_filter_contains_shrink_and_fade(tmp_path):
     assert "fade=t=out" in fc
     assert "eval=frame" in fc
     assert "yuva420p" in fc
+
+
+def test_render_logo_reveal_clip_filter_uses_eased_shrink(tmp_path):
+    """The shrink phase must use an ease-out-cubic curve (1-pow(1-p,3)), not the
+    old raw-linear progress term, so the corner-ward move decelerates instead of
+    moving at a constant rate."""
+    from template import steps
+
+    logo = tmp_path / "logo.png"
+    logo.write_bytes(b"x")
+    out = tmp_path / "clip.mov"
+    captured = {}
+
+    def fake_run(cmd):
+        captured["cmd"] = cmd
+        return True, ""
+
+    with patch.object(steps, "_run", side_effect=fake_run):
+        steps.render_logo_reveal_clip(logo, out, 1920, 1080, duration=4.0)
+
+    fc = captured["cmd"][captured["cmd"].index("-filter_complex") + 1]
+    assert "pow(1-" in fc
+    assert "pow(" in fc
+
+
+def test_render_logo_reveal_clip_filter_has_pop_in_overshoot(tmp_path):
+    """The initial 0→hold1_end window must animate a pop-in-with-overshoot
+    (ease-out-back curve via `pow`), not appear instantly at full size."""
+    from template import steps
+
+    logo = tmp_path / "logo.png"
+    logo.write_bytes(b"x")
+    out = tmp_path / "clip.mov"
+    captured = {}
+
+    def fake_run(cmd):
+        captured["cmd"] = cmd
+        return True, ""
+
+    with patch.object(steps, "_run", side_effect=fake_run):
+        steps.render_logo_reveal_clip(logo, out, 1920, 1080, duration=4.0)
+
+    fc = captured["cmd"][captured["cmd"].index("-filter_complex") + 1]
+    # 1.70158 is the standard ease-out-back overshoot constant.
+    assert "1.70158" in fc
+    assert "max(" in fc  # width clamped away from a literal 0px at t=0
+
+
+def test_render_logo_reveal_clip_filter_has_drop_shadow(tmp_path):
+    """A soft drop shadow (blurred, darkened, offset, dimmed copy of the logo)
+    must be composited underneath the sharp logo for its whole lifetime."""
+    from template import steps
+
+    logo = tmp_path / "logo.png"
+    logo.write_bytes(b"x")
+    out = tmp_path / "clip.mov"
+    captured = {}
+
+    def fake_run(cmd):
+        captured["cmd"] = cmd
+        return True, ""
+
+    with patch.object(steps, "_run", side_effect=fake_run):
+        steps.render_logo_reveal_clip(logo, out, 1920, 1080, duration=4.0)
+
+    fc = captured["cmd"][captured["cmd"].index("-filter_complex") + 1]
+    assert "split" in fc
+    assert "boxblur" in fc
+    # tint darker + dim: either colorchannelmixer or lut is an acceptable impl.
+    assert "lut" in fc or "colorchannelmixer" in fc
+    # overlay count: at least two — one to compose the shadow, one for the
+    # final logo-onto-background composite.
+    assert fc.count("overlay") >= 2
 
 
 def test_render_logo_reveal_clip_lavfi_background_forces_alpha_format(tmp_path):
@@ -356,3 +443,146 @@ def test_find_reveal_timestamp_empty_segments_falls_back_to_midpoint():
     ts, matched = find_reveal_timestamp(["pizza"], [], video_duration=10.0)
     assert matched is False
     assert ts == 5.0
+
+
+# ── Pipeline: logo_prep wiring ──────────────────────────────────────────────────
+
+def _run_pipeline_with_mocks(tmp_path, monkeypatch, logo_prep_result, enhanced_wh=(1920, 1080)):
+    """Run template.pipeline.run_pipeline with every FFmpeg/Whisper/AI step
+    mocked out (no real subprocess/model work), returning
+    (job, call_order, captured) where `call_order` records when logo_prep vs.
+    logo_reveal actually ran, `captured["render_logo_path"]` is the logo
+    path handed to `render_logo_reveal_clip`, and `captured["render_dims"]`
+    is the (W, H) it was rendered at. `logo_prep_result` is the (ok, detail)
+    tuple `ensure_transparent_logo` returns for this run. `enhanced_wh` is
+    the (width, height) the enhanced/composited video probes as — pass a
+    value different from `cfg.target_wh` to simulate enhance() skipping its
+    scale pass (source already >= target in both dimensions).
+    """
+    import asyncio
+
+    from template import pipeline as pipeline_mod
+    from template import steps
+    from template.jobs import Job
+
+    monkeypatch.setattr(pipeline_mod, "OUTPUTS_DIR", tmp_path / "outputs")
+    monkeypatch.setattr(pipeline_mod, "SUBTITLES_DIR", tmp_path / "subtitles")
+
+    call_order = []
+    captured = {}
+
+    def fake_ensure_transparent_logo(src, dst):
+        call_order.append("logo_prep")
+        # The real function always leaves a usable file at `dst`, whether it
+        # succeeded (a cutout or a passthrough copy) or degraded (a fallback
+        # copy) — mirror that here so the pipeline's `.exists()` check behaves
+        # like it would against the real implementation.
+        dst.write_bytes(b"prepped-logo")
+        return logo_prep_result
+
+    def fake_probe_metrics(path):
+        w, h = enhanced_wh
+        return {"resolution": f"{w}x{h}", "width": w, "height": h, "duration_secs": 10.0}
+
+    def fake_enhance(src, dst, cfg, before):
+        return True, "enhanced"
+
+    def fake_transcribe_srt(src, srt_path):
+        return False, []
+
+    def fake_extract_topic(transcript, cfg):
+        return {"topic": "T", "summary": "S", "keywords": []}
+
+    def fake_composite(enhanced, dst, cfg, meta, srt_path):
+        return True, "composited"
+
+    def fake_render_logo_reveal_clip(logo_path, out_path, W, H, duration, corner):
+        call_order.append("logo_reveal")
+        captured["render_logo_path"] = logo_path
+        captured["render_dims"] = (W, H)
+        return True, ""
+
+    def fake_apply_logo_reveal(composited, reveal_clip, dst, reveal_ts):
+        return True, "gpu"
+
+    monkeypatch.setattr(pipeline_mod, "ensure_transparent_logo", fake_ensure_transparent_logo)
+    monkeypatch.setattr(steps, "probe_metrics", fake_probe_metrics)
+    monkeypatch.setattr(steps, "enhance", fake_enhance)
+    monkeypatch.setattr(steps, "transcribe_srt", fake_transcribe_srt)
+    monkeypatch.setattr(pipeline_mod, "extract_topic", fake_extract_topic)
+    monkeypatch.setattr(steps, "composite", fake_composite)
+    monkeypatch.setattr(steps, "render_logo_reveal_clip", fake_render_logo_reveal_clip)
+    monkeypatch.setattr(steps, "apply_logo_reveal", fake_apply_logo_reveal)
+
+    src = tmp_path / "src.mp4"
+    src.write_bytes(b"fake")
+    logo = tmp_path / "logo.png"
+    logo.write_bytes(b"fakepng")
+
+    job = Job(id="job1", source_path=str(src), source_name="src.mp4", logo_path=str(logo))
+    cfg = MagicMock()
+    cfg.target_wh = (1920, 1080)
+    cfg.logo_reveal_duration = 4.0
+    cfg.logo_position = "top-right"
+
+    asyncio.run(pipeline_mod.run_pipeline(job, cfg))
+
+    return job, call_order, captured
+
+
+def test_pipeline_logo_prep_runs_before_logo_reveal_and_feeds_prepped_path(tmp_path, monkeypatch):
+    job, call_order, captured = _run_pipeline_with_mocks(
+        tmp_path, monkeypatch, logo_prep_result=(True, "cutout via rembg"),
+    )
+
+    assert call_order == ["logo_prep", "logo_reveal"]
+    assert job.step("logo_prep").status == "done"
+    assert job.step("logo_reveal").status == "done"
+    assert job.status == "done"
+    assert captured["render_logo_path"] == tmp_path / "outputs" / "template" / "job1" / "logo_prepped.png"
+
+
+def test_pipeline_logo_prep_failure_degrades_gracefully(tmp_path, monkeypatch):
+    job, call_order, captured = _run_pipeline_with_mocks(
+        tmp_path, monkeypatch, logo_prep_result=(False, "rembg unavailable"),
+    )
+
+    assert call_order == ["logo_prep", "logo_reveal"]
+    assert job.step("logo_prep").status == "skipped"
+    # The job as a whole must not fail just because logo_prep couldn't run —
+    # it degrades to using the original, un-prepped logo.
+    assert job.status == "done"
+    assert job.step("logo_reveal").status == "done"
+    assert captured["render_logo_path"] == Path(job.logo_path)
+
+
+# ── Pipeline: reveal clip must match the video's real dimensions ────────────────
+
+def test_pipeline_reveal_clip_uses_actual_video_dimensions_not_target_wh(tmp_path, monkeypatch):
+    """enhance() only scales up to cfg.target_wh when the source is smaller than
+    it in some dimension (template/steps.py `need_scale`) — a source already at
+    or above the target resolution (e.g. 4K) passes through enhance() untouched,
+    so the real video the reveal clip gets overlaid onto is NOT cfg.target_wh.
+    Rendering the reveal clip's canvas at cfg.target_wh anyway (instead of the
+    video's actual probed dimensions) makes the overlay's 0,0-anchored canvas
+    mismatch the real frame, so the logo ends up mispositioned/undersized —
+    reported as the logo "not showing" or "hiding" when dimensions differ."""
+    job, call_order, captured = _run_pipeline_with_mocks(
+        tmp_path, monkeypatch, logo_prep_result=(True, "cutout via rembg"),
+        enhanced_wh=(3840, 2160),
+    )
+
+    assert job.status == "done"
+    assert captured["render_dims"] == (3840, 2160)
+
+
+def test_pipeline_reveal_clip_falls_back_to_target_wh_when_probe_lacks_dims(tmp_path, monkeypatch):
+    """If ffprobe fails to report width/height (e.g. corrupt/unreadable file),
+    fall back to cfg.target_wh rather than passing 0x0 to the renderer."""
+    job, call_order, captured = _run_pipeline_with_mocks(
+        tmp_path, monkeypatch, logo_prep_result=(True, "cutout via rembg"),
+        enhanced_wh=(None, None),
+    )
+
+    assert job.status == "done"
+    assert captured["render_dims"] == (1920, 1080)
